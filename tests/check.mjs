@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { luciChecks } from './luci.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const read = path => readFileSync(resolve(root, path), 'utf8');
@@ -290,5 +291,7 @@ test('early guard starts before firewall and exposes no RPC action', () => {
 	assert.ok(guard.includes('/usr/sbin/taran bootguard'));
 	shell('sh ' + quote(rpcPlugin) + ' call bootguard', 2);
 });
+
+luciChecks(test);
 
 console.log('\n' + passed + ' checks passed. Linux network tests and real R6S verification are separate.');

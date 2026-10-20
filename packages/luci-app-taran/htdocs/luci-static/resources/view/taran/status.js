@@ -59,7 +59,9 @@ return view.extend({
 		poll.add(function() { return callStatus().then(function(result) { dom.content(state, summary(result)); }); }, 3);
 		var kernel = doctor.kernel || {}, sing = doctor.sing_box || {};
 		return E('div', {}, [
-			E('h2', {}, ['Taran']), state, E('div', { 'class': 'cbi-page-actions' }, buttons),
+			E('h2', {}, ['Taran']),
+			E('p', {}, [E('a', { 'href': L.url('admin', 'services', 'taran', 'settings') }, [_('Настроить подключение и профили')])]),
+			state, E('div', { 'class': 'cbi-page-actions' }, buttons),
 			E('p', {}, [_('Отключение Taran возвращает LAN обычный прямой доступ. AmneziaWG в этой версии ещё не поддерживается.')]),
 			E('table', { 'class': 'table' }, [
 				row(_('Версия Taran'), status.version), row(_('Профили'), status.node_count),

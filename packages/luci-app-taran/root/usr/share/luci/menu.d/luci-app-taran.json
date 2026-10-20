@@ -6,12 +6,12 @@
     "depends": {"acl": ["luci-app-taran"], "uci": {"taran": true}}
   },
   "admin/services/taran/status": {
-    "title": "Overview",
+    "title": "Состояние",
     "order": 10,
     "action": {"type": "view", "path": "taran/status"}
   },
   "admin/services/taran/settings": {
-    "title": "Settings",
+    "title": "Настройки",
     "order": 20,
     "action": {"type": "view", "path": "taran/settings"}
   }

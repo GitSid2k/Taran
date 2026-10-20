@@ -36,6 +36,7 @@ EXPECTED = {
         "files": {
             "www/luci-static/resources/view/taran/settings.js": 0o644,
             "www/luci-static/resources/view/taran/status.js": 0o644,
+            "www/luci-static/resources/taran/validation.js": 0o644,
             "usr/share/luci/menu.d/luci-app-taran.json": 0o644,
             "usr/share/rpcd/acl.d/luci-app-taran.json": 0o644,
         },
@@ -79,7 +80,7 @@ def verify(package):
         assert name in EXPECTED, f"Unexpected package: {name}"
         expected = EXPECTED[name]
         assert metadata["Architecture"] == "all", metadata
-        assert metadata["Version"] == "0.2.0-r1", metadata
+        assert metadata["Version"] == "0.2.1-r1", metadata
         dependencies = {re.split(r"\s|\(", item.strip(), 1)[0]
                         for item in metadata.get("Depends", "").split(",") if item.strip()}
         assert dependencies <= expected["depends"], (name, dependencies)

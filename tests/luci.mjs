@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const read = path => readFileSync(resolve(root, path), 'utf8');
+const identity = value => value;
+const validation = new Function('baseclass', '_', read('packages/luci-app-taran/htdocs/luci-static/resources/taran/validation.js'))({ extend: identity }, identity);
+const vless = { label: 'Основной', enabled: '1', protocol: 'vless', server: 'vpn.example.net', server_port: '443',
+	'tls_server_name': 'www.example.net', uuid: '00000000-0000-4000-8000-000000000001' };
+
+export function luciChecks(test) {
+	test('LuCI drafts can be incomplete; ready profiles require server, port, SNI and credentials', () => {
+		assert.deepEqual(validation.profile({ label: 'Черновик', enabled: '0', uuid: 'unfinished' }), {});
+		assert.ok(validation.profile({ label: ' ', enabled: '0' }).label);
+		const errors = validation.profile({ label: 'Новый', enabled: '1', protocol: 'vless' });
+		assert.deepEqual(Object.keys(errors).sort(), ['server', 'server_port', 'tls_server_name', 'uuid']);
+		assert.deepEqual(validation.profile(vless), {});
+		assert.deepEqual(validation.profile({ ...vless, server: '2001:db8::1', server_port: '00443' }), {});
+		assert.deepEqual(validation.profile({ ...vless, server: '::1' }), {});
+		for (const port of ['0', '65536', '4.5', '-1', '000443']) assert.ok(validation.profile({ ...vless, server_port: port }).server_port);
+		assert.ok(validation.profile({ ...vless, server: 'https://vpn.example.net' }).server);
+	});
+	test('LuCI checks REALITY keys, short IDs, verification and Vision transport together', () => {
+		const reality = { ...vless, tls_mode: 'reality', reality_public_key: 'a'.repeat(43), reality_short_id: '' };
+		assert.deepEqual(validation.profile(reality), {});
+		for (const id of ['a', 'zz', 'a'.repeat(18)]) assert.ok(validation.profile({ ...reality, reality_short_id: id }).reality_short_id);
+		assert.ok(validation.profile({ ...reality, reality_public_key: 'a'.repeat(42) }).reality_public_key);
+		assert.ok(validation.profile({ ...reality, tls_fingerprint: '' }).tls_fingerprint);
+		assert.ok(validation.profile({ ...reality, tls_insecure: '1' }).tls_insecure);
+		assert.ok(validation.profile({ ...vless, transport: 'ws', flow: 'xtls-rprx-vision' }).flow);
+		assert.ok(validation.profile({ ...vless, transport: 'ws', ws_path: 'path' }).ws_path);
+		assert.deepEqual(validation.profile({ ...vless, transport: 'ws', ws_path: '/path', flow: '' }), {});
+	});
+	test('LuCI Hysteria2 validates its own credentials and byte limits without echoing secrets', () => {
+		const hy = { ...vless, protocol: 'hysteria2', uuid: '', password: 'user:secret', obfs_password: '' };
+		assert.deepEqual(validation.profile(hy), {});
+		assert.ok(validation.profile({ ...hy, password: '' }).password);
+		const secret = 'я'.repeat(2049);
+		const errors = validation.profile({ ...hy, password: secret, obfs_password: secret, up_mbps: '65536', down_mbps: '1.5' });
+		assert.deepEqual(Object.keys(errors).sort(), ['down_mbps', 'obfs_password', 'password', 'up_mbps']);
+		assert.ok(!JSON.stringify(errors).includes(secret));
+		assert.deepEqual(validation.profile({ ...hy, password: 'я'.repeat(2048), up_mbps: '1', down_mbps: '65535' }), {});
+	});
+	test('LuCI profile choices follow adds, renames, drafts and removals without changing UCI IDs', () => {
+		const nodes = [{ '.name': 'old_named', label: 'Основной', enabled: '1' }, { '.name': 'cfg000001', label: 'Запасной', enabled: '0' }];
+		assert.equal(validation.active('0', '', nodes), true);
+		assert.notEqual(validation.active('1', '', nodes), true);
+		assert.equal(validation.active('1', 'old_named', nodes), true);
+		assert.notEqual(validation.active('0', 'cfg000001', nodes), true);
+		assert.match(validation.choices(nodes)[2][1], /черновик/);
+		nodes[1] = { ...nodes[1], label: 'Готовый', enabled: '1' };
+		assert.deepEqual(validation.choices(nodes)[2], ['cfg000001', 'Готовый']);
+		nodes.shift();
+		assert.notEqual(validation.active('1', 'old_named', nodes), true);
+		assert.match(validation.choices(nodes, 'old_named').at(-1)[1], /Удалённый/);
+		for (const device of ['', 'lo', 'taran0', 'bad;name', 'a'.repeat(16)]) assert.notEqual(validation.device(device), true);
+		assert.equal(validation.device('br-lan.10'), true);
+	});
+	test('LuCI modal validation reads unsaved widget values, including fields on other tabs', () => {
+		const config = { global: { enabled: '0' }, profile: { ...vless, uuid: 'invalid-saved-uuid' } };
+		const widgets = {};
+		class Option {
+			constructor(section, key) { this.section = section; this.option = key; }
+			value() {} depends() {}
+			formvalue() { return widgets[this.option] ?? null; }
+		}
+		class Section {
+			constructor() { this.children = []; }
+			tab() {}
+			taboption(tab, type, key) { const item = new Option(this, key); this.children.push(item); return item; }
+		}
+		class Map {
+			constructor() { this.sections = []; }
+			section() { const section = new Section(); this.sections.push(section); return section; }
+			render() { return this; }
+		}
+		const uci = { get: (name, section) => config[section], sections: () => [] };
+		const form = { Map, NamedSection: Section, GridSection: Section, Value: Option, Flag: Option, ListValue: Option };
+		const view = new Function('view', 'form', 'uci', 'validation', '_', read('packages/luci-app-taran/htdocs/luci-static/resources/view/taran/settings.js'))({ extend: identity }, form, uci, validation, identity);
+		const map = view.render(), section = map.sections[1];
+		const uuid = section.children.find(item => item.option === 'uuid');
+		assert.equal(uuid.validate('profile', vless.uuid), true, 'edited valid UUID overrides stale UCI');
+		assert.notEqual(uuid.validate('profile', 'invalid-typed-uuid'), true);
+		widgets.uuid = vless.uuid;
+		widgets.transport = 'ws'; widgets.flow = 'xtls-rprx-vision';
+		const ready = section.children.find(item => item.option === 'enabled');
+		widgets.enabled = '0';
+		assert.equal(ready.validate('profile', '1'), true, 'unchecked Flag receives enabled value from its validator');
+		widgets.enabled = '1';
+		assert.match(ready.validate('profile', '1'), /Vision/);
+		widgets.flow = '';
+		assert.equal(ready.validate('profile', '1'), true);
+	});
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	let count = 0;
+	luciChecks((name, fn) => { fn(); count++; console.log('PASS ' + name); });
+	console.log(`${count} LuCI checks passed.`);
+}
