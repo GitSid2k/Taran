@@ -42,7 +42,16 @@ def main():
         (root / "bin/jshn").write_text(
             "#!/bin/sh\nLD_LIBRARY_PATH=" + shlex.quote(str(root / "libs")) + " " +
             shlex.quote(str(host / "bin/jshn")) + ' "$@"\n')
-        (root / "bin/uci").write_text('#!/bin/sh\n[ "$1" != -q ] || printf "0\\n"\nexit 0\n')
+        (root / "bin/uci").write_text('''#!/usr/bin/python3
+import json, os, pathlib, sys
+path = pathlib.Path(os.environ['TARAN_TEST_UCI'])
+state = json.loads(path.read_text()) if path.exists() else {'taran.global':'taran', 'taran.global.enabled':'0'}
+args = [arg for arg in sys.argv[1:] if arg != '-q']
+if args[0] == 'get': print(state.get(args[1], ''))
+elif args[0] == 'set':
+    key, value = args[1].split('=',1); state[key] = value; path.write_text(json.dumps(state))
+elif args[0] != 'commit': raise AssertionError(args)
+''')
         (root / "bin/ubus").write_text('''#!/usr/bin/python3
 import json, os, pathlib, sys
 path = pathlib.Path(os.environ['TARAN_TEST_STATE'])
@@ -66,13 +75,38 @@ print('{}')
             binary.chmod(0o755)
         env = {**os.environ, "PATH": str(root / "bin") + ":" + os.environ["PATH"],
                "IPKG_INSTROOT": str(root), "TARAN_TEST_STATE": str(root / "state.json"),
-               "TARAN_TEST_EVENTS": str(root / "events.jsonl")}
+               "TARAN_TEST_EVENTS": str(root / "events.jsonl"), "TARAN_TEST_UCI": str(root / "uci.json")}
 
-        def execute(args, **kwargs):
-            result = subprocess.run(args, env=env, text=True, capture_output=True, timeout=15, **kwargs)
+        def execute(args, live=False, **kwargs):
+            result = subprocess.run(args, env={**env, "IPKG_INSTROOT": ""} if live else env,
+                                    text=True, capture_output=True, timeout=15, **kwargs)
             assert result.returncode == 0, (args, result.stdout, result.stderr)
             assert result.stderr == "", result.stderr
             return result
+
+        makefile = (project / "packages/taran-core/Makefile").read_text()
+        postinst = makefile.split('define Package/taran-core/postinst\n',1)[1].split('\nendef',1)[0].replace('$$','$')
+        for old in (False, True):
+            config = {'taran.global':'taran', 'taran.global.enabled':'1' if old else '0',
+                      'taran.global.failure_policy':'block', 'taran.global.autostart':'1',
+                      'taran.saved_profile.password':'TEST_ONLY_PROFILE_PRESERVED'}
+            (root / 'uci.json').write_text(json.dumps(config))
+            execute(['bash','-s'], live=True, input='/usr/sbin/taran() { [ "$1" = teardown ]; }\n' + postinst)
+            config = json.loads((root / 'uci.json').read_text())
+            assert config['taran.global.enabled'] == '0' and config['taran.global.autostart'] == '0'
+            assert config['taran.global.failure_policy'] == 'direct'
+            assert config['taran.saved_profile.password'] == 'TEST_ONLY_PROFILE_PRESERVED'
+            execute(['bash',str(root / 'etc/rc.common'),str(init),'start'])
+            assert json.loads((root / 'state.json').read_text())['taran']['instances'] == {}
+            config['taran.global.enabled'] = '1'
+            (root / 'uci.json').write_text(json.dumps(config))
+            execute(['bash',str(root / 'etc/rc.common'),str(init),'boot'])
+            assert json.loads((root / 'uci.json').read_text())['taran.global.enabled'] == '0'
+            print('PASS package postinst, disabled start and boot; preserved profiles:', 'upgrade' if old else 'fresh install')
+        before = (root / 'uci.json').read_bytes()
+        execute(['bash','-s'], input='/usr/sbin/taran() { exit 99; }\n' + postinst)
+        assert (root / 'uci.json').read_bytes() == before
+        print('PASS offline image installation does not touch live config or network')
 
         for stops in (1, 2):
             for file in (root / "state.json", root / "events.jsonl"):

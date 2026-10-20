@@ -104,10 +104,12 @@ taran_validate() {
 		[ "$value" = 1 ] || taran_error global.schema_version unsupported_schema "Expected schema version 1."
 		config_get enabled global enabled 0
 		case "$enabled" in 0|1) ;; *) taran_error global.enabled invalid_boolean "Expected 0 or 1." ;; esac
+		config_get value global autostart 0
+		case "$value" in 0|1) ;; *) taran_error global.autostart invalid_boolean "Expected 0 or 1." ;; esac
 		config_get value global routing_mode global
 		[ "$value" = global ] || taran_error global.routing_mode unsupported_mode "Only all-LAN routing is implemented."
-		config_get value global failure_policy block
-		[ "$value" = block ] || taran_error global.failure_policy unsupported_policy "This version requires block-on-failure. Disconnect explicitly to restore direct access."
+		config_get value global failure_policy direct
+		case "$value" in direct|block) ;; *) taran_error global.failure_policy unsupported_policy "Choose direct access or block on backend failure." ;; esac
 		config_get value global ipv6_policy block
 		case "$value" in block|tunnel) ;; *) taran_error global.ipv6_policy invalid_policy "Choose block or tunnel." ;; esac
 		config_get value global lan_device br-lan
@@ -133,7 +135,7 @@ taran_validate() {
 	[ "$TARAN_ERROR_COUNT" -eq 0 ] || valid=0
 	json_add_boolean valid "$valid"
 	json_add_array warnings
-	json_add_string "" "Enabling Taran routes the selected LAN device through TUN; stopping a failed backend keeps LAN blocked until explicit disconnect."
+	json_add_string "" "Installation disables Taran and autostart. Blocking on backend failure is optional; direct access is the default."
 	json_add_string "" "Router-originated traffic and bootstrap DNS use the normal WAN route. Client DNS uses the tunnel."
 	json_close_array
 	json_dump

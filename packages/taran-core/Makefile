@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=taran-core
-PKG_VERSION:=0.2.2
+PKG_VERSION:=0.3.0
 PKG_RELEASE:=1
 
 include $(INCLUDE_DIR)/package.mk
@@ -27,9 +27,29 @@ endef
 define Build/Compile
 endef
 
+define Package/taran-core/postinst
+#!/bin/sh
+[ -z "$$IPKG_INSTROOT" ] || exit 0
+# Conffiles may preserve enabled=1 from an old installation. Never reconnect
+# or activate a kill switch merely because a package was installed/upgraded.
+if [ "$$(uci -q get taran.global)" = taran ]; then
+	uci set taran.global.enabled=0 || exit 1
+	uci set taran.global.autostart=0 || exit 1
+	uci set taran.global.failure_policy=direct || exit 1
+	uci commit taran || exit 1
+fi
+ubus call service delete '{"name":"taran"}' >/dev/null 2>&1 || :
+/usr/sbin/taran teardown || exit 1
+exit 0
+endef
+
 define Package/taran-core/prerm
 #!/bin/sh
-[ -n "$$IPKG_INSTROOT" ] || /usr/sbin/taran stop >/dev/null 2>&1 || exit 1
+[ -z "$$IPKG_INSTROOT" ] || exit 0
+/usr/sbin/taran stop >/dev/null 2>&1 || {
+	ubus call service delete '{"name":"taran"}' >/dev/null 2>&1 || :
+	/usr/sbin/taran teardown || exit 1
+}
 exit 0
 endef
 

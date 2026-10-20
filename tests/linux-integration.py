@@ -112,7 +112,10 @@ def main():
             def old_dns_loop():
                 while True:
                     query, peer = old_dns.recvfrom(65535)
-                    response = query[:2] + b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00" + query[12:] + b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x1e\x00\x04\xc6\x33\x64\x37"
+                    end = 12
+                    while query[end]: end += 1 + query[end]
+                    end += 5
+                    response = query[:2] + b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00" + query[12:end] + b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x1e\x00\x04\xc6\x33\x64\x37"
                     old_dns.sendto(response, peer)
             threading.Thread(target=old_dns_loop, daemon=True).start()
             client = spawn("unshare", "-n", "sleep", "600")
@@ -180,14 +183,14 @@ TARAN_RUN={shlex.quote(str(work/'runtime'))}
 uci() {{ case "$*" in *firewall*) printf 0 ;; *enabled*) if [ -f {shlex.quote(str(work/'disabled'))} ]; then printf 0; else printf 1; fi ;; esac; }}
 logger() {{ :; }}
 ubus() {{ :; }}
-case "$1" in prepare) taran_prepare ;; run) taran_run ;; stop) taran_teardown ;; render) taran_render ;; firewall) taran_firewall ;; bootguard) taran_bootguard ;; esac
+case "$1" in prepare) taran_prepare ;; run) taran_run ;; stop) taran_teardown ;; render) taran_render ;; firewall) taran_firewall ;; bootguard) taran_bootguard ;; routeguard) taran_routes_guard br-lan block ;; esac
 """
             wrapper = work/"wrapper.sh"; wrapper.write_text(common)
             def fetch(url="http://10.200.0.2:18080/"):
                 return ns(client.pid, "curl", "--noproxy", "*", "-fsS", "--max-time", "3", url, check=False)
-            def fixture(protocol, transport, use_obfs, flow, port, ipv6="block"):
+            def fixture(protocol, transport, use_obfs, flow, port, ipv6="block", policy="block"):
                 config = {"global": {"TYPE": "taran", "schema_version": "1", "enabled": "1", "active_node": "primary", "lan_device": "br-lan",
-                                     "ipv6_policy": ipv6, "dns_server": "10.200.0.2", "bootstrap_dns": "10.200.0.2"},
+                                     "ipv6_policy": ipv6, "failure_policy": policy, "dns_server": "10.200.0.2", "bootstrap_dns": "10.200.0.2"},
                           "primary": {"TYPE": "node", "enabled": "1", "protocol": protocol, "server": "10.200.0.2", "server_port": str(port),
                                       "tls_server_name": "test.taran.invalid", "tls_insecure": "0", "tls_fingerprint": "chrome", "uuid": uuid,
                                       "password": password, "transport": transport, "flow": flow, "ws_path": "/taran", "grpc_service_name": "taran"}}
@@ -203,11 +206,11 @@ case "$1" in prepare) taran_prepare ;; run) taran_run ;; stop) taran_teardown ;;
             fixture(*variants[0])
             run("nft", "delete", "table", "inet", "fw4")
             run("bash", str(wrapper), "bootguard")
-            assert fetch().returncode != 0, "Early guard did not block LAN without fw4/backend"
+            assert fetch().stdout == "192.168.88.2", "Legacy early boot guard must not block LAN"
             assert fetch("http://192.168.88.1:18081/").stdout == "ROUTER_PANEL"
             run("bash", str(wrapper), "stop")
             run("nft", "-f", "-", input='table inet fw4 {\n chain forward { type filter hook forward priority 0; policy drop; ct state established,related accept; iifname "br-lan" oifname "wan-test" accept; }\n chain input { type filter hook input priority 0; policy accept; }\n}\n')
-            print("PASS early boot guard without fw4/backend, router access and explicit cleanup", flush=True)
+            print("PASS early boot leaves LAN and router access unchanged", flush=True)
             for variant in variants:
                 print("Testing", variant[:4], flush=True)
                 fixture(*variant)
@@ -289,6 +292,47 @@ case "$1" in prepare) taran_prepare ;; run) taran_run ;; stop) taran_teardown ;;
             (work/"disabled").touch(); worker.terminate(); worker.wait(timeout=10)
             assert not (work/"runtime/owned").exists(), "Explicit disconnect did not clean up"
             print("PASS real IPv6 tunnel and supervisor cleanup", flush=True)
+            (work/"disabled").unlink()
+            fixture(*variants[-1], policy="direct")
+            run("bash", str(wrapper), "prepare")
+            saved = (work/"runtime/config.json").read_bytes()
+            (work/"runtime/config.json").write_text('{"invalid":')
+            failed = run("bash", str(wrapper), "run", check=False)
+            assert failed.returncode != 0
+            assert fetch().stdout == "192.168.88.2", "Backend startup error blocked direct LAN"
+            (work/"runtime/config.json").write_bytes(saved)
+            worker = spawn("bash", str(wrapper), "run")
+            for _ in range(100):
+                if (work/"runtime/ready").exists(): break
+                time.sleep(.1)
+            assert fetch().stdout == "10.200.0.2", "Direct policy did not establish VPN"
+            os.kill(int((work/"runtime/backend.pid").read_text()), signal.SIGTERM)
+            worker.wait(timeout=10)
+            assert fetch().stdout == "192.168.88.2", "Direct policy did not restore LAN after backend failure"
+            answer = ns(client.pid, "dig", "@192.168.88.1", "test.example", "+short", "+time=2", "+tries=1")
+            assert "198.51.100.55" in answer.stdout, ("Local DNS did not recover", answer.stdout)
+            for transport in ([], ["+tcp"]):
+                answer = ns(client.pid, "dig", "@10.200.0.2", "test.example", "+short", "+time=2", "+tries=1", *transport)
+                assert "203.0.113.7" in answer.stdout, ("Direct UDP/TCP DNS did not recover", answer.stdout)
+            assert (work/"runtime/config.json").exists(), "Retry configuration was lost"
+            print("PASS direct policy: startup failure, VPN traffic, backend crash, direct LAN and DNS recovery", flush=True)
+            # Recreate a stale old guard, discard metadata, then simulate uninstall.
+            fixture(*variants[0], policy="block")
+            run("bash", str(wrapper), "prepare")
+            run("bash", str(wrapper), "firewall")
+            run("bash", str(wrapper), "routeguard")
+            (work/"runtime/owned").unlink(missing_ok=True)
+            (work/"runtime/lan").unlink()
+            run("nft", "add", "table", "inet", "passwall2_test")
+            run("ip", "-4", "rule", "add", "priority", "11000", "lookup", "100")
+            assert fetch().returncode != 0
+            run("bash", str(wrapper), "stop")
+            assert fetch().stdout == "192.168.88.2", "Cleanup without metadata failed"
+            assert "11000:" in run("ip", "-4", "rule", "show").stdout
+            run("nft", "list", "table", "inet", "passwall2_test")
+            assert run("nft", "list", "table", "inet", "taran", check=False).returncode != 0
+            assert not run("ip", "-4", "route", "show", "table", "20260", check=False).stdout.strip()
+            print("PASS stale-guard cleanup without ownership files preserves foreign firewall and policy rules", flush=True)
         finally:
             for process in reversed(processes):
                 if process.poll() is None: process.terminate()

@@ -1,80 +1,71 @@
-# Сборка Taran 0.2.2-r1
+# Сборка Taran 0.3.0-r1
 
-Собраны три обновлённых IPK для NanoPi R6S с FriendlyWrt/OpenWrt 24.10.2.
-Исправлено предупреждение service delete (Not found) при обновлении пакета.
-Явное отключение оставляет пустую регистрацию procd с триггером UCI;
-последующая остановка из стандартного обработчика удаляет службу один раз.
-Профили и интерфейс LuCI сохранены от 0.2.1. Правила LAN TUN, DNS и
-блокировки при сбое не менялись.
+Установка/обновление отключают VPN, автоподключение и блокировку при сбое,
+сохраняя профили. Legacy ранняя служба больше не создаёт блокировку.
+Явное отключение и удаление очищают сетевые ресурсы без ownership-файлов.
+В режиме direct авария процесса возвращает обычный LAN и DNS; block —
+отдельный выбор пользователя после preflight.
 
-[Релиз v0.2.2](https://github.com/GitSid2k/Taran/releases/tag/v0.2.2) ·
-[Установка](INSTALL.md) · [Проверки](VERIFICATION.md)
+[Релиз v0.3.0](https://github.com/GitSid2k/Taran/releases/tag/v0.3.0) ·
+[Установка](INSTALL.md) · [Испытания](VERIFICATION.md)
 
-| Файл | Размер | Архитектура |
+| Пакет | Размер | Architecture |
 | --- | --- | --- |
-| taran-core_0.2.2-r1_all.ipk | 11069 байт | all |
-| taran-awg_0.2.2-r1_all.ipk | 1165 байт | all |
-| luci-app-taran_0.2.2-r1_all.ipk | 8136 байт | all |
+| taran-core_0.3.0-r1_all.ipk | 11761 байт | all |
+| taran-awg_0.3.0-r1_all.ipk | 1160 байт | all |
+| luci-app-taran_0.3.0-r1_all.ipk | 8322 байт | all |
 
-Зависимости core: libc, uci, jshn, rpcd, firewall4, ip-full, ca-bundle.
-AWG зависит от core, LuCI — от luci-base и core. Kernel/kmod, sing-box и
-бинарники AWG в комплект не входят и автоматически не обновляются.
+Core зависит от libc, uci, jshn, rpcd, firewall4, ip-full, ca-bundle.
+LuCI дополнительно требует taran-core >= 0.3.0-r1, поэтому старый backend
+не сможет обслуживать новые настройки. Kernel/kmod и sing-box не входят
+в комплект и автоматически не обновляются. AWG пока не реализован.
 
-## Окружение
+## Окружение и происхождение
 
-- Windows, WSL 3.0.3.0, Ubuntu 24.04.5 LTS; пользователь taranbuild.
+- Windows + WSL, Ubuntu 24.04.5 LTS, пользователь сборки taranbuild.
 - SDK OpenWrt 24.10.2 rockchip/armv8, GCC 13.3.0, musl.
-- SHA256 SDK: `a5a14d5791989ad552520141e95c11fa54561f567ada9cdc091ec927a5b39f03`.
-- Снимок исходников: `1399df71bd018ce1d8ac238c733062008d117db941872fb60bd6184ae36c9eef`.
-- UTC сборки: 2026-10-20T19:26:17Z.
-- base: `bb59922007043c0a0813d62b0d9f6e801caff9df`.
-- packages: `c7d1a8c1ae976bd0ad94a351d82ee8fbf16a81f0`.
-- LuCI: `d6b13f648339273facc07b173546ace459c1cabe`.
-- Журнал: build/logs/sdk-build-20261020-222532.log.
+- SHA256 SDK: a5a14d5791989ad552520141e95c11fa54561f567ada9cdc091ec927a5b39f03.
+- Исходники пакетов: 4fdb2dc94ce020a96a933354cdf25ced07272c6725c0e743b1d8b25e36ae32fb.
+- BUILD_UTC: 2026-10-20T20:10:20Z.
+- base: bb59922007043c0a0813d62b0d9f6e801caff9df.
+- packages: c7d1a8c1ae976bd0ad94a351d82ee8fbf16a81f0.
+- LuCI: d6b13f648339273facc07b173546ace459c1cabe.
+- Журнал: build/logs/sdk-build-20261020-230933.log.
 
-Результаты находятся в
-artifacts/openwrt-24.10.2-rockchip-armv8/1399df71bd018ce1d8ac238c733062008d117db941872fb60bd6184ae36c9eef/.
+Результаты: artifacts/openwrt-24.10.2-rockchip-armv8/4fdb2dc94ce020a96a933354cdf25ced07272c6725c0e743b1d8b25e36ae32fb/.
+Рядом находятся конфигурация SDK, feeds, lock, sources.sha256,
+SHA256SUMS, package-audit.json и сведения об окружении.
+ZIP taran-0.3.0-r1-r6s.zip содержит их вместе с INSTALL.md,
+VERIFICATION.md и этим отчётом.
 
-Рядом сохранены конфигурация SDK, refs feeds, lock, SHA256 каждого исходника,
-контрольные суммы IPK и аудит. ZIP taran-0.2.2-r1-r6s.zip содержит эти сведения
-вместе с INSTALL.md и VERIFICATION.md.
-
-## SHA256
+## Контрольные суммы
 
 ```text
-45e53ab924fba1a04120863d5863d3c1817e6bd4fd188adadce768e164ab6272  taran-core_0.2.2-r1_all.ipk
-459717d672c77310630557bb5f621988f9e35771c03ece5c9d5c3cb62522dda4  taran-awg_0.2.2-r1_all.ipk
-4832f3321e8dbbcbdfe3717ed912cb4590a9497ea9dde4ff321274966b170ced  luci-app-taran_0.2.2-r1_all.ipk
+41f73b61584fb3498b6c9111b2f58a9764b22493efacc0eac76d563b90cdd78e  luci-app-taran_0.3.0-r1_all.ipk
+e70b279c5c34bb403418744e98c50e62c93dd5afb7275031eca429072903bb6c  taran-awg_0.3.0-r1_all.ipk
+881543303d6e1649cb42d136ddd9182926068849aa9ff62da560d1ec10e8c244  taran-core_0.3.0-r1_all.ipk
 ```
 
-## Проверки
+## Проверки и ограничения
 
-26 локальных проверок пройдены. Дополнительно tests/procd-lifecycle.py
-проверил настоящие rc.common, procd.sh и jshn из SDK с локальными макетами
-ubus/UCI/backend: одно и два отключения, пустой instances, сохранённый UCI
-trigger и одно последующее удаление без stderr. Старый код на том же стенде
-воспроизводит предупреждение Not found. Полный opkg и демон procd не запускались.
+27 регрессионных проверок пройдены. Пять сценариев реальных rc.common,
+procd.sh и jshn из SDK с локальным макетом ubus/UCI/backend прошли:
+установка, обновление со старым enabled=1/block, offline install,
+повторное отключение и одно удаление. Профили сохраняются, автозапуск выключен.
 
-Формы LuCI проверены в браузере при выпуске 0.2.1: создание и сохранение
-черновика, параметры Hysteria2/VLESS REALITY, проверка полей и UUID,
-выбор профиля, обновление названий, вкладки сети/DNS. В 0.2.2 UI не менялся.
+В network/mount namespaces с настоящим sing-box 1.14.1 прошли VLESS TLS TCP,
+Vision, WebSocket, REALITY Vision, Hysteria2/Salamander, DNS UDP/TCP, IPv6,
+аварии и повторный запуск. Дополнительно подтверждены отсутствие ранней
+блокировки, обычный LAN/DNS после аварии в direct и удаление старого guard
+без owned/lan при сохранении посторонних таблиц и policy rules.
+JSON также прошёл check на 1.13.13. UI проверен в браузере; ошибок JS нет.
 
-Сетевая матрица на sing-box 1.14.1 прошла в версии 0.2.0 для VLESS TLS TCP,
-Vision, WebSocket, REALITY Vision, Hysteria2 и Salamander. TCP/UDP LAN,
-DNS UDP/TCP, IPv6, отказы и очистка описаны в VERIFICATION.md.
-Для исправления жизненного цикла службы 0.2.2 сетевые испытания повторно не запускались.
+Аудит IPK подтвердил defaults, postinst, зависимости, architecture all,
+права root/0600/0755, ожидаемые файлы и ACL. Контрольные суммы переноса и ZIP
+проверены отдельно. В пакетах нет ELF, приватных ключей или реальных профилей.
 
-Аудит SDK подтвердил metadata, зависимости, architecture all, ожидаемые
-файлы и права, ACL и отключённую конфигурацию по умолчанию.
-Конфигурация UCI — 0600, исполняемые точки входа — 0755.
-В IPK нет ELF, устройств, ссылок, приватных ключей или реальных профилей.
-Контрольные суммы проверены после переноса из Linux.
-
-## Требует проверки на R6S
-
-Обновление до 0.2.2, реальный procd/rpcd, порядок boot guard на FriendlyWrt,
-перезапуск WAN/firewall и длительная работа с вашим VPN-сервером.
-Установка core 0.2.1-r1 на R6S подтверждена пользователем: пакет installed,
-state=stopped, runtime_available=true, профилей нет. Версия 0.2.2 на роутере
-и реальные подключения VLESS/Hysteria2 ещё не проверены.
-Неподтверждённые свойства не обозначаются как успешные испытания устройства.
+На реальный R6S 0.3.0 не устанавливалась. Пользователь ранее сообщил
+о блокировке старой версии; результат предложенной очистки пока не получен.
+Реальный Passwall2 в стенде не запускался. Автоматическая проверка доступности
+удалённого сервера не реализована: direct срабатывает при остановке процесса.
+В block до ручного запуска/проверки Taran возможен обычный прямой доступ.

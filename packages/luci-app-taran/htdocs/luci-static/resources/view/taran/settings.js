@@ -36,7 +36,10 @@ return view.extend({
 		s.tab('network', _('Сеть и DNS'));
 		var o = s.taboption('connection', form.Flag, 'enabled', _('Включить Taran'));
 		o.default = '0'; o.rmempty = false;
-		o.description = _('Весь трафик выбранного LAN пойдёт через туннель. При сбое Интернет блокируется до восстановления или отключения Taran. Доступ к панели роутера сохраняется.');
+		o.description = _('После установки Taran выключен. Включение направляет трафик выбранного LAN через VPN; перед подключением отключите Passwall2 и другие VPN.');
+		o = s.taboption('connection', form.Flag, 'autostart', _('Подключаться после перезагрузки'));
+		o.default = '0'; o.rmempty = false;
+		o.description = _('По умолчанию выключено. Подключение при загрузке возможно, только если включены и Taran, и эта отметка. Установка обновления отключает обе настройки.');
 		o = s.taboption('connection', form.ListValue, 'active_node', _('Активный профиль'));
 		o.renderWidget = function(section, index, value) {
 			this.keylist = []; this.vallist = [];
@@ -49,9 +52,10 @@ return view.extend({
 		o.description = _('Черновик можно редактировать, но для подключения нужна отметка «Готов к выбору».');
 		o = s.taboption('connection', form.ListValue, 'routing_mode', _('Трафик через VPN'));
 		o.value('global', _('Весь трафик выбранного LAN')); o.default = 'global'; o.rmempty = false;
-		o = s.taboption('connection', form.ListValue, 'failure_policy', _('При потере сервера'));
-		o.value('block', _('Блокировать Интернет для LAN')); o.default = 'block'; o.rmempty = false;
-		o.description = _('Для возврата прямого доступа отключите Taran здесь или на странице «Состояние».');
+		o = s.taboption('connection', form.ListValue, 'failure_policy', _('Если процесс VPN остановится'));
+		o.value('direct', _('Вернуть обычный доступ в Интернет'));
+		o.value('block', _('Блокировать Интернет для LAN')); o.default = 'direct'; o.rmempty = false;
+		o.description = _('Блокировка включается только по вашему выбору и после проверки конфигурации. Доступность удалённого сервера автоматически не проверяется. Выключение Taran снимает его правила в обоих режимах.');
 		o = s.taboption('network', form.Value, 'lan_device', _('Устройство LAN'));
 		o.default = 'br-lan'; o.rmempty = false;
 		o.validate = function(section, value) { return validation.device(value); };

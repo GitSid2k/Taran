@@ -80,11 +80,13 @@ def verify(package):
         assert name in EXPECTED, f"Unexpected package: {name}"
         expected = EXPECTED[name]
         assert metadata["Architecture"] == "all", metadata
-        assert metadata["Version"] == "0.2.2-r1", metadata
+        assert metadata["Version"] == "0.3.0-r1", metadata
         dependencies = {re.split(r"\s|\(", item.strip(), 1)[0]
                         for item in metadata.get("Depends", "").split(",") if item.strip()}
         assert dependencies <= expected["depends"], (name, dependencies)
         assert expected["depends"] - {"libc"} <= dependencies, (name, dependencies)
+        if name == "luci-app-taran":
+            assert "taran-core (>= 0.3.0-r1)" in metadata["Depends"], metadata
         scripts = {}
         for entry in entries.values():
             assert not entry.issym() and not entry.islnk(), entry.name
@@ -95,6 +97,9 @@ def verify(package):
                 scripts[normalized(entry.name)] = control.extractfile(entry).read().decode()
         if name == "taran-core":
             assert "/etc/config/taran" in scripts.get("conffiles", "")
+            assert "taran.global.enabled=0" in scripts.get("postinst-pkg", "")
+            assert "taran.global.autostart=0" in scripts.get("postinst-pkg", "")
+            assert "taran.global.failure_policy=direct" in scripts.get("postinst-pkg", "")
 
     with tarfile.open(fileobj=io.BytesIO(data_bytes), mode="r:gz") as data:
         entries = members(data)
@@ -118,6 +123,9 @@ def verify(package):
         if name == "taran-core":
             config = data.extractfile(entries["etc/config/taran"]).read().decode()
             assert "option enabled '0'" in config
+            assert "option autostart '0'" in config
+            assert "option failure_policy 'direct'" in config
+            assert "bootguard" not in data.extractfile(entries["etc/init.d/taran-guard"]).read().decode()
         if name == "luci-app-taran":
             acl = json.load(data.extractfile(entries["usr/share/rpcd/acl.d/luci-app-taran.json"]))
             assert acl["luci-app-taran"]["write"] == {"uci": ["taran"], "ubus": {"taran": ["start", "stop", "apply"]}}

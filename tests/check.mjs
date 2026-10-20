@@ -233,17 +233,23 @@ test('only supported release families pass the backend version gate', () => {
 		assert.equal(result.runtime_available, /^1\.(13|14)\.\d+$/.test(version));
 	}
 });
-test('unimplemented bypass and rule policies are rejected', () => {
-	const config = defaultConfig(); config.global.failure_policy = 'direct';
+test('direct and block policies work; unknown policy and rule routing are rejected', () => {
+	const config = defaultConfig();
+	assert.equal(config.global.failure_policy, 'direct');
+	assert.equal(config.global.autostart, '0');
+	config.global.failure_policy = 'block'; assert.equal(backend(config).valid, true);
+	config.global.failure_policy = 'unknown';
 	hasError(backend(config, 'validate', 1), 'unsupported_policy');
 	config.global.failure_policy = 'block'; config.global.routing_mode = 'rules';
 	hasError(backend(config, 'validate', 1), 'unsupported_mode');
 });
 test('firewall generation confines LAN, blocks bypass and intercepts TCP/UDP DNS', () => {
-	const output = shell(". tests/support/runtime.sh\n. packages/taran-core/files/usr/lib/taran/validation.sh\n. packages/taran-core/files/usr/lib/taran/runtime.sh\ntaran_firewall_render br-lan block\n");
+	const output = shell(". tests/support/runtime.sh\n. packages/taran-core/files/usr/lib/taran/validation.sh\n. packages/taran-core/files/usr/lib/taran/runtime.sh\ntaran_firewall_render br-lan block block\n");
 	assert.ok(output.includes('iifname "br-lan" oifname != "taran0" drop'));
 	assert.ok(output.includes('meta nfproto ipv6 drop'));
 	assert.ok(output.includes('th dport 53 redirect to :1053'));
+	const direct = shell(". packages/taran-core/files/usr/lib/taran/validation.sh\n. packages/taran-core/files/usr/lib/taran/runtime.sh\ntaran_firewall_render br-lan block direct\n");
+	assert.ok(!direct.includes('iifname "br-lan" oifname != "taran0" drop'));
 	shell(". packages/taran-core/files/usr/lib/taran/validation.sh\n. packages/taran-core/files/usr/lib/taran/runtime.sh\ntaran_firewall_render 'bad;name' block", 1);
 });
 test('RPC has fixed actions; internal rendering and shell execution are inaccessible', () => {
@@ -324,14 +330,42 @@ procd_kill taran || exit 93
 	assert.equal(shell(setup + `
 rc_procd() { return 7; }
 taran_control stop
-`, 1), '', 'failed procd update must not report success or remove the guard');
+`, 1), 'teardown\n', 'failed procd update reports failure but still releases LAN');
 });
 
-test('early guard starts before firewall and exposes no RPC action', () => {
+test('legacy early guard is inert; boot without explicit autostart cannot connect', () => {
 	const guard = read('packages/taran-core/files/etc/init.d/taran-guard');
 	assert.ok(guard.includes('START=18'));
-	assert.ok(guard.includes('/usr/sbin/taran bootguard'));
+	assert.ok(!guard.includes('/usr/sbin/taran bootguard'));
+	shell('. ' + quote(init) + `
+uci() { case "$*" in *autostart*) printf 0 ;; *get*enabled*) printf 1 ;; *) : ;; esac; }
+/usr/sbin/taran() { [ "$1" = teardown ] || exit 99; }
+start() { exit 99; }
+boot
+`);
+	shell('. packages/taran-core/files/usr/lib/taran/runtime.sh\nnft() { exit 99; }\nip() { exit 99; }\ntaran_bootguard\n');
 	shell('sh ' + quote(rpcPlugin) + ' call bootguard', 2);
+});
+
+test('network cleanup works without ownership markers and targets only reserved rules', () => {
+	const output = shell(`
+. packages/taran-core/files/usr/lib/taran/runtime.sh
+TARAN_RUN=/tmp/taran-unit-does-not-exist
+ip() { printf 'ip %s\\n' "$*"; case "$*" in *'rule del'*) return 2 ;; esac; }
+nft() {
+	case "$*" in
+		'-a list chain inet fw4 forward') printf 'oifname "taran0" accept comment "taran-tun-out" # handle 42\\naccept comment "passwall2" # handle 43\\n' ;;
+		'-a list chain inet fw4 input') return 0 ;;
+		*) printf 'nft %s\\n' "$*" ;;
+	esac
+}
+taran_network_cleanup
+`);
+	assert.ok(output.includes('ip -4 rule del priority 12060 lookup 20260'));
+	assert.ok(output.includes('ip -6 route flush table 20260'));
+	assert.ok(output.includes('nft delete table inet taran'));
+	assert.ok(output.includes('nft delete rule inet fw4 forward handle 42'));
+	assert.ok(!output.includes('handle 43'));
 });
 
 luciChecks(test);

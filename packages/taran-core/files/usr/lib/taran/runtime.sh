@@ -65,7 +65,7 @@ EOF
 }
 
 taran_prepare() {
-	local candidate lan ipv6 old_lan generation=0
+	local candidate lan ipv6 policy old_lan generation=0
 	taran_private_dir || return 1
 	# mkdir is available on every OpenWrt; this lock is held only for preparation.
 	mkdir "$TARAN_RUN/prepare.lock" 2>/dev/null || { taran_runtime_error operation_busy; return 1; }
@@ -76,6 +76,7 @@ taran_prepare() {
 		config_load taran || exit 1
 		config_get lan global lan_device br-lan
 		config_get ipv6 global ipv6_policy block
+		config_get policy global failure_policy direct
 		if [ -f "$TARAN_RUN/owned" ]; then
 			old_lan="$(cat "$TARAN_RUN/lan")"
 			[ "$old_lan" = "$lan" ] || { taran_runtime_error disconnect_before_changing_lan; exit 1; }
@@ -89,6 +90,7 @@ taran_prepare() {
 		mv -f "$candidate" "$TARAN_RUN/config.json" || exit 1
 		printf '%s\n' "$lan" > "$TARAN_RUN/lan"
 		printf '%s\n' "$ipv6" > "$TARAN_RUN/ipv6"
+		printf '%s\n' "$policy" > "$TARAN_RUN/failure_policy"
 		[ ! -f "$TARAN_RUN/generation" ] || generation="$(cat "$TARAN_RUN/generation")"
 		case "$generation" in ''|*[!0-9]*) generation=0 ;; esac
 		[ "${#generation}" -lt 9 ] || generation=0
@@ -98,9 +100,10 @@ taran_prepare() {
 }
 
 taran_firewall_render() {
-	local lan="$1" ipv6="$2"
+	local lan="$1" ipv6="$2" policy="${3:-direct}"
 	taran_device_valid "$lan" || return 1
 	case "$ipv6" in block|tunnel) ;; *) return 1 ;; esac
+	case "$policy" in direct|block) ;; *) return 1 ;; esac
 	cat <<EOF
 table inet taran {
 	chain protect_forward {
@@ -108,8 +111,8 @@ table inet taran {
 		oifname "taran0" iifname != "$lan" drop
 EOF
 	[ "$ipv6" != block ] || printf '\t\tiifname "%s" meta nfproto ipv6 drop\n' "$lan"
+	[ "$policy" != block ] || printf '\t\tiifname "%s" oifname != "taran0" drop\n' "$lan"
 	cat <<EOF
-		iifname "$lan" oifname != "taran0" drop
 	}
 	chain protect_input {
 		type filter hook input priority -10; policy accept;
@@ -127,12 +130,13 @@ EOF
 }
 
 taran_guard() {
-	local lan ipv6
+	local lan ipv6 policy=direct
 	[ -f "$TARAN_RUN/lan" ] || return 0
 	lan="$(cat "$TARAN_RUN/lan")"; ipv6="$(cat "$TARAN_RUN/ipv6")"
+	[ ! -f "$TARAN_RUN/failure_policy" ] || policy="$(cat "$TARAN_RUN/failure_policy")"
 	{
 		if nft list table inet taran >/dev/null 2>&1; then printf 'delete table inet taran\n'; fi
-		taran_firewall_render "$lan" "$ipv6"
+		taran_firewall_render "$lan" "$ipv6" "$policy"
 	} > "$TARAN_RUN/firewall.nft" || return 1
 	nft -c -f "$TARAN_RUN/firewall.nft" > "$TARAN_RUN/firewall.log" 2>&1 || return 1
 	nft -f "$TARAN_RUN/firewall.nft" >> "$TARAN_RUN/firewall.log" 2>&1 || return 1
@@ -153,26 +157,16 @@ taran_firewall() {
 }
 
 taran_bootguard() {
-	local enabled lan ipv6
-	config_load taran || return 1
-	config_get enabled global enabled 0
-	[ "$enabled" = 1 ] || return 0
-	config_get lan global lan_device br-lan
-	config_get ipv6 global ipv6_policy block
-	taran_device_valid "$lan" || return 1
-	case "$ipv6" in block|tunnel) ;; *) return 1 ;; esac
-	taran_private_dir || return 1
-	printf '%s\n' "$lan" > "$TARAN_RUN/lan"
-	printf '%s\n' "$ipv6" > "$TARAN_RUN/ipv6"
-	: > "$TARAN_RUN/owned"
-	# Runs before firewall/network startup; no fw4 chains or WAN are required.
-	taran_guard || { taran_runtime_error boot_guard_failed; return 1; }
+	# Kept for old callers. No firewall or route changes during early boot.
+	:
 }
 
 taran_routes_guard() {
-	local lan="$1" family
+	local lan="$1" policy="${2:-block}" family
 	for family in -4 -6; do
-		ip "$family" route replace unreachable default table 20260 metric 32760 || return 1
+		if [ "$policy" = block ]; then
+			ip "$family" route replace unreachable default table 20260 metric 32760 || return 1
+		fi
 		if ! ip "$family" rule show | grep -Fq "iif $lan lookup 20260"; then
 			ip "$family" rule add priority 12060 iif "$lan" lookup 20260 || return 1
 		fi
@@ -200,24 +194,36 @@ taran_stop_orphan() {
 	fi
 	rm -f "$TARAN_RUN/backend.pid"
 }
-taran_teardown() {
-	local lan family
-	[ -f "$TARAN_RUN/owned" ] || return 0
-	lan="$(cat "$TARAN_RUN/lan")"
-	taran_device_valid "$lan" || return 1
-	taran_stop_orphan
+taran_network_cleanup() {
+	local family chain handle
+	# Reserved resources must be removable even after /var/run markers are lost.
 	for family in -4 -6; do
-		ip "$family" rule del priority 12060 iif "$lan" lookup 20260 2>/dev/null || :
+		while ip "$family" rule del priority 12060 lookup 20260 2>/dev/null; do :; done
 		ip "$family" route flush table 20260 2>/dev/null || :
 	done
-	# Restore direct access only after explicit disconnect (enabled=0).
 	nft delete table inet taran 2>/dev/null || :
+	for chain in forward input; do
+		for handle in $(nft -a list chain inet fw4 "$chain" 2>/dev/null | awk '/comment "taran-(tun-out|tun-return|dns-in)"/ && $(NF-1)=="handle" {print $NF}'); do
+			case "$handle" in ''|*[!0-9]*) continue ;; esac
+			nft delete rule inet fw4 "$chain" handle "$handle" 2>/dev/null || :
+		done
+	done
+	rm -f "$TARAN_RUN/owned" "$TARAN_RUN/ready"
+}
+
+taran_teardown() {
+	taran_stop_orphan
+	taran_network_cleanup
 	rm -f "$TARAN_RUN/owned" "$TARAN_RUN/ready" "$TARAN_RUN/error" "$TARAN_RUN/config.json"
 }
 
 taran_run() {
-	local lan ipv6 result n old_pid
+	local lan ipv6 policy=direct result n old_pid
 	TARAN_CHILD=0
+	# EXIT may run after taran_run's local variables have gone out of scope.
+	TARAN_FAILURE_POLICY=direct
+	[ ! -f "$TARAN_RUN/failure_policy" ] || TARAN_FAILURE_POLICY="$(cat "$TARAN_RUN/failure_policy")"
+	policy="$TARAN_FAILURE_POLICY"
 	taran_private_dir || return 1
 	[ "$(uci -q get taran.global.enabled)" = 1 ] || return 0
 	if [ -f "$TARAN_RUN/worker.pid" ]; then
@@ -233,16 +239,23 @@ taran_run() {
 		trap - TERM INT EXIT
 		[ "$TARAN_CHILD" -eq 0 ] || { kill "$TARAN_CHILD" 2>/dev/null || :; wait "$TARAN_CHILD" 2>/dev/null || :; }
 		rm -f "$TARAN_RUN/ready" "$TARAN_RUN/worker.pid" "$TARAN_RUN/backend.pid"
-		# On crash/restart guard routes and nft stay installed, fail closed.
-		[ "$(uci -q get taran.global.enabled)" != 0 ] || taran_teardown
+		if [ "$(uci -q get taran.global.enabled)" = 0 ]; then
+			taran_teardown
+		elif [ "$TARAN_FAILURE_POLICY" = direct ]; then
+			# Preserve the rendered config for procd retries, release LAN and DNS.
+			taran_network_cleanup
+		fi
 	}
 	trap 'cleanup; exit 0' TERM INT
 	trap cleanup EXIT
 	lan="$(cat "$TARAN_RUN/lan")"; ipv6="$(cat "$TARAN_RUN/ipv6")"
-	# Establish the blocking guard before starting a backend or adding a TUN route.
+	[ ! -f "$TARAN_RUN/failure_policy" ] || policy="$(cat "$TARAN_RUN/failure_policy")"
+	[ "$policy" != direct ] || taran_network_cleanup
 	: > "$TARAN_RUN/owned"
-	taran_firewall || { taran_runtime_error firewall_failed; return 1; }
-	taran_routes_guard "$lan" || { taran_runtime_error route_guard_failed; return 1; }
+	if [ "$policy" = block ]; then
+		taran_firewall || { taran_runtime_error firewall_failed; return 1; }
+		taran_routes_guard "$lan" block || { taran_runtime_error route_guard_failed; return 1; }
+	fi
 	taran_stop_orphan
 	sing-box run -c "$TARAN_RUN/config.json" > "$TARAN_RUN/backend.log" 2>&1 &
 	TARAN_CHILD=$!
@@ -260,6 +273,10 @@ taran_run() {
 		printf '0\n' > /proc/sys/net/ipv4/conf/taran0/rp_filter || return 1
 	fi
 	taran_routes_up "$ipv6" || { taran_runtime_error route_install_failed; return 1; }
+	if [ "$policy" = direct ]; then
+		taran_routes_guard "$lan" direct || { taran_runtime_error route_guard_failed; return 1; }
+		taran_firewall || { taran_runtime_error firewall_failed; return 1; }
+	fi
 	: > "$TARAN_RUN/ready"
 	rm -f "$TARAN_RUN/error"
 	wait "$TARAN_CHILD"; result=$?; TARAN_CHILD=0
@@ -275,11 +292,9 @@ taran_control() {
 			uci set taran.global.enabled=0 && uci commit taran || return 1
 			# Empty the procd instance but retain registration for config triggers
 			# and the package framework's subsequent, single service deletion.
-			if /etc/init.d/taran reload >/dev/null 2>&1; then
-				taran_teardown || result=1
-			else
-				result=1
-			fi
+			/etc/init.d/taran reload >/dev/null 2>&1 || result=1
+			# Explicit disconnect releases networking even if procd is unavailable.
+			taran_teardown || result=1
 			;;
 		start)
 			previous="$(uci -q get taran.global.enabled)"

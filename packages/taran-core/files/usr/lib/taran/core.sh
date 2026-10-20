@@ -5,18 +5,20 @@ taran_header() {
 	taran_backend_supported && available=1
 	json_init
 	json_add_int schema_version 1
-	json_add_string version "0.2.2"
+	json_add_string version "0.3.0"
 	json_add_string stage "lan-tun"
 	json_add_boolean runtime_available "$available"
 }
 
 taran_count_node() { TARAN_NODE_COUNT=$((TARAN_NODE_COUNT + 1)); }
 taran_status() {
-	local loaded=0 requested=0 enabled ready=0 protected=0 pid error='' state=stopped lan
+	local loaded=0 requested=0 enabled ready=0 protected=0 network=0 autostart=0 policy=direct pid error='' state=stopped lan
 	TARAN_NODE_COUNT=0
 	if config_load taran >/dev/null 2>&1; then
 		loaded=1
 		config_get enabled global enabled 0
+		config_get policy global failure_policy direct
+		config_get autostart global autostart 0
 		[ "$enabled" != 1 ] || requested=1
 		config_foreach taran_count_node node
 	fi
@@ -26,10 +28,14 @@ taran_status() {
 			if kill -0 "$pid" 2>/dev/null && [ -f "$TARAN_RUN/ready" ] && [ -d /sys/class/net/taran0 ]; then ready=1; fi ;;
 		esac
 	fi
-	if [ -f "$TARAN_RUN/owned" ] && nft list table inet taran >/dev/null 2>&1; then protected=1; fi
+	[ ! -f "$TARAN_RUN/failure_policy" ] || policy="$(cat "$TARAN_RUN/failure_policy")"
+	if nft list table inet taran >/dev/null 2>&1; then
+		network=1
+		if nft list chain inet taran protect_forward 2>/dev/null | grep -Fq 'oifname != "taran0" drop'; then protected=1; fi
+	fi
 	if [ "$ready" = 1 ]; then
 		lan="$(cat "$TARAN_RUN/lan")"
-		if [ "$protected" != 1 ] || ! ip -4 route show table 20260 | grep -Fq 'default dev taran0' ||
+		if [ "$network" != 1 ] || ! ip -4 route show table 20260 | grep -Fq 'default dev taran0' ||
 			! ip -4 rule show | grep -Fq "iif $lan lookup 20260"; then
 			ready=0; error=runtime_state_lost
 		fi
@@ -46,6 +52,8 @@ taran_status() {
 	taran_header
 	json_add_boolean config_loaded "$loaded"
 	json_add_boolean enabled_requested "$requested"
+	json_add_boolean autostart "$autostart"
+	json_add_string failure_policy "$policy"
 	json_add_boolean runtime_ready "$ready"
 	json_add_boolean lan_guard_installed "$protected"
 	json_add_boolean connectivity_verified 0
