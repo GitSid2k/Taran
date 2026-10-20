@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "id": "sing-box",
+  "protocols": ["vless", "hysteria2"],
+  "binaries": ["sing-box"],
+  "implemented": false,
+  "scope": "VLESS TCP REALITY Vision and Hysteria2; runtime pending"
+}

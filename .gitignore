@@ -1,0 +1,10 @@
+/build/
+/tmp/
+/artifacts/
+/node_modules/
+*.ipk
+*.key
+*.pem
+.DS_Store
+__pycache__/
+*.py[cod]

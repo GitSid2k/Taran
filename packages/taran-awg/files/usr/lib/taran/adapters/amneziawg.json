@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "amneziawg",
+  "protocols": ["amneziawg"],
+  "protocol_version": "3.1",
+  "binaries": ["amneziawg-go", "awg"],
+  "requires": ["tun"],
+  "implemented": false,
+  "scope": "Userspace AWG; version compatibility and handshake pending"
+}

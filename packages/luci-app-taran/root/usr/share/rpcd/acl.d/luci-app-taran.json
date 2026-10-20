@@ -1,0 +1,14 @@
+{
+  "luci-app-taran": {
+    "description": "Read Taran diagnostics and edit only Taran settings",
+    "read": {
+      "ubus": {
+        "taran": ["status", "doctor", "validate"]
+      },
+      "uci": ["taran"]
+    },
+    "write": {
+      "uci": ["taran"]
+    }
+  }
+}

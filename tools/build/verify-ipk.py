@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Inspect packages without installing or extracting them onto the host."""
+import hashlib
+import io
+import json
+from pathlib import Path, PurePosixPath
+import re
+import sys
+import tarfile
+
+EXPECTED = {
+    "taran-core": {
+        "depends": {"libc", "uci", "jshn", "rpcd"},
+        "files": {
+            "etc/config/taran": 0o600,
+            "etc/init.d/taran": 0o755,
+            "usr/sbin/taran": 0o755,
+            "usr/libexec/rpcd/taran": 0o755,
+            "usr/lib/taran/core.sh": 0o644,
+            "usr/lib/taran/adapters/sing-box.json": 0o644,
+        },
+    },
+    "taran-awg": {
+        "depends": {"libc", "taran-core"},
+        "files": {"usr/lib/taran/adapters/amneziawg.json": 0o644},
+    },
+    "luci-app-taran": {
+        "depends": {"libc", "luci-base", "taran-core"},
+        "files": {
+            "www/luci-static/resources/view/taran/settings.js": 0o644,
+            "www/luci-static/resources/view/taran/status.js": 0o644,
+            "usr/share/luci/menu.d/luci-app-taran.json": 0o644,
+            "usr/share/rpcd/acl.d/luci-app-taran.json": 0o644,
+        },
+    },
+}
+
+
+def normalized(name):
+    path = PurePosixPath(name)
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"Unsafe archive path: {name}")
+    return str(path)
+
+
+def members(archive):
+    result = {}
+    for member in archive.getmembers():
+        name = normalized(member.name)
+        if name in result:
+            raise ValueError(f"Duplicate archive path: {name}")
+        result[name] = member
+    return result
+
+
+def fields(text):
+    return dict(line.split(": ", 1) for line in text.splitlines()
+                if ": " in line and not line.startswith((" ", "\t")))
+
+
+def verify(package):
+    with tarfile.open(package, "r:*") as outer:
+        entries = members(outer)
+        assert set(entries) - {"."} == {"debian-binary", "control.tar.gz", "data.tar.gz"}
+        assert outer.extractfile(entries["debian-binary"]).read() == b"2.0\n"
+        control_bytes = outer.extractfile(entries["control.tar.gz"]).read()
+        data_bytes = outer.extractfile(entries["data.tar.gz"]).read()
+    with tarfile.open(fileobj=io.BytesIO(control_bytes), mode="r:gz") as control:
+        entries = members(control)
+        metadata = fields(control.extractfile(entries["control"]).read().decode())
+        name = metadata["Package"]
+        assert name in EXPECTED, f"Unexpected package: {name}"
+        expected = EXPECTED[name]
+        assert metadata["Architecture"] == "all", metadata
+        assert metadata["Version"] == "0.1.0-r1", metadata
+        dependencies = {re.split(r"\s|\(", item.strip(), 1)[0]
+                        for item in metadata.get("Depends", "").split(",") if item.strip()}
+        assert dependencies <= expected["depends"], (name, dependencies)
+        assert expected["depends"] - {"libc"} <= dependencies, (name, dependencies)
+        scripts = {}
+        for entry in entries.values():
+            assert not entry.issym() and not entry.islnk(), entry.name
+            if entry.isfile() and entry.name.split("/")[-1] in {
+                "preinst", "postinst", "prerm", "postrm", "conffiles",
+                "preinst-pkg", "postinst-pkg", "prerm-pkg", "postrm-pkg",
+            }:
+                scripts[normalized(entry.name)] = control.extractfile(entry).read().decode()
+        if name == "taran-core":
+            assert "/etc/config/taran" in scripts.get("conffiles", "")
+
+    with tarfile.open(fileobj=io.BytesIO(data_bytes), mode="r:gz") as data:
+        entries = members(data)
+        payload = {}
+        for path, entry in entries.items():
+            assert entry.isdir() or entry.isfile(), f"Unexpected link/device: {path}"
+            assert entry.uid == 0 and entry.gid == 0, f"Unexpected owner: {path}"
+            if entry.isfile():
+                content = data.extractfile(entry).read()
+                assert not content.startswith(b"\x7fELF"), f"Unexpected native binary: {path}"
+                assert b"\r\n" not in content, f"CRLF in {path}"
+                payload[path] = {"mode": oct(entry.mode & 0o777), "bytes": entry.size}
+                if path.endswith(".json"):
+                    json.loads(content)
+        # LuCI may install its standard uci-defaults cache invalidation hook.
+        extras = set(payload) - set(expected["files"])
+        assert all(path.startswith("etc/uci-defaults/") for path in extras), (name, extras)
+        for path, mode in expected["files"].items():
+            assert path in entries, f"Missing {path}"
+            assert entries[path].mode & 0o777 == mode, (path, payload[path])
+        if name == "taran-core":
+            config = data.extractfile(entries["etc/config/taran"]).read().decode()
+            assert "option enabled '0'" in config
+        if name == "luci-app-taran":
+            acl = json.load(data.extractfile(entries["usr/share/rpcd/acl.d/luci-app-taran.json"]))
+            assert acl["luci-app-taran"]["write"] == {"uci": ["taran"]}
+    return {
+        "file": package.name, "sha256": hashlib.sha256(package.read_bytes()).hexdigest(),
+        "control": metadata, "payload": payload, "installation_scripts": scripts,
+    }
+
+
+def main():
+    directory = Path(sys.argv[1]).resolve()
+    packages = sorted(directory.glob("*.ipk"))
+    assert len(packages) == 3, f"Expected 3 packages, found {len(packages)}"
+    reports = [verify(package) for package in packages]
+    assert {r["control"]["Package"] for r in reports} == set(EXPECTED)
+    (directory / "package-audit.json").write_text(
+        json.dumps(reports, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (directory / "SHA256SUMS").write_text(
+        "".join(f'{r["sha256"]}  {r["file"]}\n' for r in reports), encoding="ascii")
+    print("Verified 3 IPK packages: metadata, dependencies, file modes, payload and disabled default.")
+
+
+if __name__ == "__main__":
+    main()

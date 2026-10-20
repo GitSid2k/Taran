@@ -1,0 +1,18 @@
+{
+  "admin/services/taran": {
+    "title": "Taran",
+    "order": 60,
+    "action": {"type": "firstchild"},
+    "depends": {"acl": ["luci-app-taran"], "uci": {"taran": true}}
+  },
+  "admin/services/taran/status": {
+    "title": "Overview",
+    "order": 10,
+    "action": {"type": "view", "path": "taran/status"}
+  },
+  "admin/services/taran/settings": {
+    "title": "Settings",
+    "order": 20,
+    "action": {"type": "view", "path": "taran/settings"}
+  }
+}
