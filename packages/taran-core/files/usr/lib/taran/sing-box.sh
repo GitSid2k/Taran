@@ -1,11 +1,74 @@
 #!/bin/sh
 # Called only after validation. jshn performs all JSON escaping.
+taran_node_tag() {
+	local active
+	config_get active global active_node
+	if [ "$1" = "$active" ]; then printf proxy; else printf 'node-%s' "$1"; fi
+}
+
+taran_collect_rule_set() {
+	local section="$1" enabled kind category tag
+	config_get enabled "$section" enabled 0
+	[ "$enabled" = 1 ] || return 0
+	config_get kind "$section" kind geosite
+	config_get category "$section" category
+	tag="$kind-$category"
+	case " $TARAN_RULE_SETS " in *" $tag "*) ;; *) TARAN_RULE_SETS="$TARAN_RULE_SETS $tag" ;; esac
+}
+
+taran_collect_rule_sets() {
+	local mode
+	TARAN_RULE_SETS=''
+	config_get mode global routing_mode global
+	[ "$mode" != rules ] || config_foreach taran_collect_rule_set rule
+}
+
+taran_render_rule_set() {
+	json_add_object ""
+	json_add_string type local; json_add_string tag "$1"; json_add_string format binary
+	json_add_string path "$TARAN_RUN/rule-sets/$1.srs"
+	json_close_object
+}
+
+taran_render_rule() {
+	local section="$1" dns_rule="${2:-0}" enabled kind category action node
+	config_get enabled "$section" enabled 0
+	[ "$enabled" = 1 ] || return 0
+	config_get kind "$section" kind geosite
+	[ "$dns_rule" != 1 ] || [ "$kind" = geosite ] || return 0
+	config_get category "$section" category
+	config_get action "$section" action direct
+	json_add_object ""
+	json_add_string rule_set "$kind-$category"
+	if [ "$action" = block ]; then
+		json_add_string action reject
+	else
+		json_add_string action route
+		if [ "$action" = proxy ]; then config_get node "$section" node; action="$(taran_node_tag "$node")"; fi
+		if [ "$dns_rule" = 1 ]; then json_add_string server "dns-$action"; else json_add_string outbound "$action"; fi
+	fi
+	json_close_object
+}
+
+taran_render_dns_node() {
+	local node="$1" enabled
+	config_get enabled "$node" enabled 0
+	[ "$enabled" = 1 ] || return 0
+	json_add_object ""
+	json_add_string type udp; json_add_string tag "dns-$(taran_node_tag "$node")"
+	json_add_string server "$dns"; json_add_string detour "$(taran_node_tag "$node")"
+	json_close_object
+}
+
 taran_render() {
-	local node protocol value tls transport ipv6 dns bootstrap mtu
+	local node ipv6 dns bootstrap mtu mode final_action tag
 	config_load taran || return 1
 	config_get node global active_node
-	[ -n "$node" ] || return 1
-	config_get protocol "$node" protocol
+	config_get mode global routing_mode global
+	config_get final_action global default_action proxy
+	[ "$mode" = rules ] || final_action=proxy
+	if [ "$final_action" = proxy ]; then [ -n "$node" ] || return 1; fi
+	taran_collect_rule_sets
 	config_get ipv6 global ipv6_policy block
 	config_get dns global dns_server 9.9.9.9
 	config_get bootstrap global bootstrap_dns 1.1.1.1
@@ -20,10 +83,18 @@ taran_render() {
 	json_add_string type udp; json_add_string tag bootstrap; json_add_string server "$bootstrap"
 	json_close_object
 	json_add_object ""
-	json_add_string type udp; json_add_string tag tunnel-dns; json_add_string server "$dns"; json_add_string detour proxy
+	json_add_string type udp; json_add_string tag dns-direct; json_add_string server "$dns"
 	json_close_object
+	config_foreach taran_render_dns_node node
 	json_close_array
-	json_add_string final tunnel-dns
+	# A terminal block uses a DNS catch-all reject; final remains a valid tag.
+	if [ "$final_action" = block ]; then json_add_string final dns-direct; else json_add_string final "dns-$final_action"; fi
+	if [ "$mode" = rules ]; then json_add_boolean reverse_mapping 1; fi
+	json_add_boolean independent_cache 1
+	json_add_array rules
+	if [ "$mode" = rules ]; then config_foreach taran_render_rule rule 1; fi
+	if [ "$final_action" = block ]; then json_add_object ""; json_add_string action reject; json_close_object; fi
+	json_close_array
 	[ "$ipv6" != block ] || json_add_string strategy ipv4_only
 	json_close_object
 	json_add_array inbounds
@@ -45,8 +116,53 @@ taran_render() {
 	json_close_object
 	json_close_array
 	json_add_array outbounds
+	# Keep the active node first for backwards compatibility with diagnostics.
+	[ -z "$node" ] || taran_render_node "$node"
+	config_foreach taran_render_other_node node
 	json_add_object ""
-	json_add_string type "$protocol"; json_add_string tag proxy
+	json_add_string type direct; json_add_string tag direct
+	json_close_object
+	json_close_array
+	json_add_object route
+	if [ "$final_action" = block ]; then json_add_string final direct; else json_add_string final "$final_action"; fi
+	json_add_string default_domain_resolver bootstrap
+	json_add_array rule_set
+	for tag in $TARAN_RULE_SETS; do taran_render_rule_set "$tag"; done
+	json_close_array
+	json_add_array rules
+	json_add_object ""
+	json_add_array inbound; json_add_string "" lan-dns; json_close_array
+	json_add_string action hijack-dns; json_close_object
+	json_add_object ""
+	json_add_int port 53; json_add_string action hijack-dns; json_close_object
+	if [ "$mode" = rules ]; then
+		# Preserve the client's destination IP for UDP. Reverse mapping is only
+		# routing metadata, not a request for the remote server to resolve again.
+		json_add_object ""; json_add_string action route-options; json_add_boolean udp_disable_domain_unmapping 1; json_close_object
+		json_add_object ""; json_add_string action sniff; json_add_string timeout 500ms; json_close_object
+		# Resolve domain destinations before GeoIP matching, using the DNS rules.
+		json_add_object ""; json_add_string action resolve; json_close_object
+		config_foreach taran_render_rule rule
+	fi
+	if [ "$final_action" = block ]; then json_add_object ""; json_add_string action reject; json_close_object; fi
+	json_close_array
+	json_close_object
+	json_dump
+}
+
+taran_render_other_node() {
+	[ "$1" = "$node" ] || taran_render_node "$1"
+}
+
+taran_render_node() {
+	local node="$1" protocol value tls transport enabled type
+	config_get type "$node" TYPE
+	[ "$type" = node ] || return 0
+	config_get enabled "$node" enabled 0
+	[ "$enabled" = 1 ] || return 0
+	config_get protocol "$node" protocol
+	json_add_object ""
+	json_add_string type "$protocol"; json_add_string tag "$(taran_node_tag "$node")"
 	config_get value "$node" server; json_add_string server "$value"
 	config_get value "$node" server_port
 	# Strip leading zeroes before passing an integer to jshn.
@@ -96,17 +212,4 @@ taran_render() {
 		fi
 	fi
 	json_close_object
-	json_close_array
-	json_add_object route
-	json_add_string final proxy
-	json_add_string default_domain_resolver bootstrap
-	json_add_array rules
-	json_add_object ""
-	json_add_array inbound; json_add_string "" lan-dns; json_close_array
-	json_add_string action hijack-dns; json_close_object
-	json_add_object ""
-	json_add_int port 53; json_add_string action hijack-dns; json_close_object
-	json_close_array
-	json_close_object
-	json_dump
 }

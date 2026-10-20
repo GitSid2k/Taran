@@ -69,6 +69,7 @@ export function luciChecks(test) {
 		class Section {
 			constructor() { this.children = []; }
 			tab() {}
+			option(type, key) { const item = new Option(this, key); this.children.push(item); return item; }
 			taboption(tab, type, key) { const item = new Option(this, key); this.children.push(item); return item; }
 		}
 		class Map {
@@ -92,6 +93,15 @@ export function luciChecks(test) {
 		assert.match(ready.validate('profile', '1'), /Vision/);
 		widgets.flow = '';
 		assert.equal(ready.validate('profile', '1'), true);
+	});
+	test('LuCI rules accept direct/block and require a ready selected profile', () => {
+		const nodes = [{ '.name': 'one', enabled: '1' }, { '.name': 'draft', enabled: '0' }];
+		const rule = { enabled: '1', kind: 'geosite', category: 'youtube', action: 'proxy', node: 'one' };
+		assert.deepEqual(validation.rule(rule, nodes), {});
+		for (const node of ['', 'removed', 'draft']) assert.ok(validation.rule({ ...rule, node }, nodes).node);
+		for (const action of ['direct', 'block']) assert.deepEqual(validation.rule({ ...rule, action, node: '' }, nodes), {});
+		for (const category of ['../ru', 'geosite:youtube', 'RU', 'a b', 'x?y']) assert.ok(validation.rule({ ...rule, category }, nodes).category);
+		assert.deepEqual(validation.rule({ enabled: '0' }, nodes), {});
 	});
 }
 

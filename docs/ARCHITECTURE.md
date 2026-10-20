@@ -1,4 +1,4 @@
-# Архитектура Taran 0.3
+# Архитектура Taran 0.4
 
 ## Профили и генерация
 
@@ -9,11 +9,37 @@ UCI /etc/config/taran (0600) — источник настроек. Схема �
 с необязательным Salamander. Значения UCI никогда не выполняются как shell.
 
 Генератор sing-box.sh использует jshn, включая экранирование секретов.
-Конфигурация содержит один proxy outbound. Прямой выход при остановке backend
-восстанавливается удалением сетевых правил Taran, а не direct outbound в sing-box.
-DNS tunnel-dns использует detour proxy. Отдельный bootstrap resolver
-резолвит имя endpoint через WAN. Router-originated пакеты не направляются
-в TUN, поэтому endpoint и bootstrap не попадают в петлю.
+Конфигурация содержит outbound каждого готового профиля и direct. Профиль
+по умолчанию сохраняет tag proxy, остальные получают node-<UCI id>.
+Каждому профилю соответствует DNS server с detour в его outbound.
+Direct DNS и bootstrap используют WAN. Router-originated пакеты не направляются
+в TUN, поэтому endpoint, загрузки баз и bootstrap не попадают в петлю.
+
+В routing_mode=global весь LAN использует active_node. В routing_mode=rules
+секции rule применяются в порядке UCI: kind=geosite|geoip, category, enabled,
+action=direct|block|proxy и node для proxy. Не более 64 включённых правил.
+default_action=proxy|direct|block задаёт остаточный маршрут; active_node
+обязателен лишь для default_action=proxy или global. Новые правила выключены.
+Блокировка использует action=reject, устаревшего block outbound нет.
+
+Категории ограничены строчными a-z, цифрами, @!_-; URL и пути произвольно
+задать нельзя. Перед применением uclient-fetch по HTTPS скачивает только
+недостающие SRS из SagerNet/sing-geosite или sing-geoip в /var/run/taran/rule-sets.
+Таймаут запроса 20 секунд, размер ограничен ulimit. sing-box decompile проверяет
+файл до атомарного rename; повторные ссылки на один набор дедуплицируются.
+Кеш в RAM неизменяем во время работы и сохраняется при stop до перезагрузки.
+Автообновление баз и зеркала пока отсутствуют. TLS использует системный
+libustream; Taran не принуждает заменять установленный TLS backend.
+
+После DNS hijack выполняются route-options, sniff и resolve, затем пользовательские правила.
+udp_disable_domain_unmapping сохраняет исходный IP UDP-пакета: DNS-карта
+используется для выбора правила, без повторного резолвинга имени на VPN-сервере.
+DNS reverse_mapping связывает адреса с доменами. Geosite отдельно формирует
+DNS route/reject в том же порядке среди geosite-правил; GeoIP действует после
+резолвинга, DNS для него идёт по default_action. При default_action=block
+добавляются завершающие reject и для DNS, и для соединений. Поэтому при
+смешении GeoIP/geosite DNS-решение не является доказательством маршрута соединения:
+у трафика общий порядок всех правил, у DNS — только доменных.
 
 Перед применением выполняются валидация, preflight версии/сети и
 sing-box check. Новый JSON заменяет рабочий файл атомарным rename только
@@ -94,8 +120,10 @@ handshake: connectivity_verified=false до внешней проверки кл
 
 ## Неподдерживаемое
 
-AWG, gRPC, XHTTP, импорт ссылок, доменные правила, несколько LAN/VLAN,
+AWG, gRPC, XHTTP, импорт ссылок, произвольные домены/CIDR, несколько LAN/VLAN,
 проверка доступности удалённого сервера, локальные имена dnsmasq и весь трафик самого роутера.
+Распознавание geosite не гарантируется при клиентском DoH, ECH или общем IP
+и устаревшей DNS-карте; FakeIP не используется.
 
 ## Технические источники
 
@@ -103,4 +131,7 @@ AWG, gRPC, XHTTP, импорт ссылок, доменные правила, н
 - [VLESS](https://sing-box.sagernet.org/configuration/outbound/vless/)
 - [Hysteria2](https://sing-box.sagernet.org/configuration/outbound/hysteria2/)
 - [DNS servers](https://sing-box.sagernet.org/configuration/dns/server/)
+- [Rule sets](https://sing-box.sagernet.org/configuration/rule-set/)
+- [Rule actions](https://sing-box.sagernet.org/configuration/route/rule_action/)
+- [DNS reverse mapping](https://sing-box.sagernet.org/configuration/dns/#reverse_mapping)
 - [OpenWrt rc.common](https://github.com/openwrt/openwrt/blob/v24.10.2/package/base-files/files/etc/rc.common)

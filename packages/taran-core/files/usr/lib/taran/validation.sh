@@ -26,12 +26,51 @@ taran_device_valid() {
 	case "$1" in lo|taran0|*[!a-zA-Z0-9_.:-]*) return 1 ;; esac
 }
 
+taran_profile_reference() {
+	local field="$1" selected="$2" type ready
+	case "$selected" in
+		''|*[!a-zA-Z0-9_]*) taran_error "$field" invalid_reference "Select an existing ready profile."; return ;;
+	esac
+	config_get type "$selected" TYPE
+	config_get ready "$selected" enabled 0
+	[ "$type" = node ] || taran_error "$field" missing_node "The selected profile does not exist."
+	[ "$ready" = 1 ] || taran_error "$field" disabled_node "The selected profile must be enabled."
+}
+
+taran_category_valid() {
+	[ -n "$1" ] && [ "${#1}" -le 80 ] || return 1
+	# Fixed upstream URL; no paths, query strings, whitespace or shell syntax.
+	case "$1" in [a-z0-9]*) ;; *) return 1 ;; esac
+	case "$1" in *[!a-z0-9@!_-]*) return 1 ;; esac
+	return 0
+}
+
+taran_validate_rule() {
+	local section="$1" enabled kind category action node
+	config_get enabled "$section" enabled 0
+	case "$enabled" in 0|1) ;; *) taran_error "$section.enabled" invalid_boolean "Expected 0 or 1." ;; esac
+	[ "$enabled" = 1 ] || return 0
+	TARAN_RULE_COUNT=$((TARAN_RULE_COUNT + 1))
+	[ "$TARAN_RULE_COUNT" -le 64 ] || taran_error "$section" too_many_rules "At most 64 enabled rules are supported."
+	config_get kind "$section" kind geosite
+	case "$kind" in geosite|geoip) ;; *) taran_error "$section.kind" invalid_rule_kind "Choose geosite or geoip." ;; esac
+	config_get category "$section" category
+	taran_category_valid "$category" || taran_error "$section.category" invalid_category "Use a lowercase category, for example youtube, category-ads-all or ru."
+	config_get action "$section" action direct
+	case "$action" in
+		direct|block) ;;
+		proxy) config_get node "$section" node; taran_profile_reference "$section.node" "$node" ;;
+		*) taran_error "$section.action" invalid_rule_action "Choose direct, block or a profile." ;;
+	esac
+}
+
 taran_validate_node() {
 	local section="$1" type enabled protocol server port value tls flow transport
 	config_get type "$section" TYPE
 	case "$type" in
 		taran) [ "$section" = global ] || taran_error "$section" unexpected_section "Only the named global section is supported."; return ;;
 		node) ;;
+		rule) taran_validate_rule "$section"; return ;;
 		*) taran_error "$section" unsupported_section "Unsupported section type."; return ;;
 	esac
 	config_get enabled "$section" enabled 0
@@ -93,6 +132,7 @@ taran_validate_node() {
 taran_validate() {
 	local type value active active_type active_enabled enabled valid=1 field
 	TARAN_ERROR_COUNT=0
+	TARAN_RULE_COUNT=0
 	taran_header
 	json_add_array errors
 	if ! config_load taran >/dev/null 2>&1; then
@@ -107,7 +147,10 @@ taran_validate() {
 		config_get value global autostart 0
 		case "$value" in 0|1) ;; *) taran_error global.autostart invalid_boolean "Expected 0 or 1." ;; esac
 		config_get value global routing_mode global
-		[ "$value" = global ] || taran_error global.routing_mode unsupported_mode "Only all-LAN routing is implemented."
+		case "$value" in global|rules) ;; *) taran_error global.routing_mode unsupported_mode "Choose global or rules routing." ;; esac
+		local routing_mode="$value" default_action
+		config_get default_action global default_action proxy
+		case "$default_action" in direct|block|proxy) ;; *) taran_error global.default_action invalid_rule_action "Choose direct, block or a profile." ;; esac
 		config_get value global failure_policy direct
 		case "$value" in direct|block) ;; *) taran_error global.failure_policy unsupported_policy "Choose direct access or block on backend failure." ;; esac
 		config_get value global ipv6_policy block
@@ -123,20 +166,24 @@ taran_validate() {
 		done
 		config_foreach taran_validate_node
 		config_get active global active_node
+		if [ "$routing_mode" = global ] || [ "$default_action" = proxy ]; then
 		case "$active" in
-			'') [ "$enabled" != 1 ] || taran_error global.active_node required_node "Select an enabled profile before connecting." ;;
+			'') if [ "$enabled" = 1 ] && { [ "$routing_mode" = global ] || [ "$default_action" = proxy ]; }; then
+				taran_error global.active_node required_node "Select an enabled profile before connecting."
+				fi ;;
 			*[!a-zA-Z0-9_]*) taran_error global.active_node invalid_reference "Expected a UCI profile identifier." ;;
 			*) config_get active_type "$active" TYPE; config_get active_enabled "$active" enabled
 				[ "$active_type" = node ] || taran_error global.active_node missing_node "The selected profile does not exist."
 				[ "$active_enabled" = 1 ] || taran_error global.active_node disabled_node "The selected profile must be enabled." ;;
 		esac
+		fi
 	fi
 	json_close_array
 	[ "$TARAN_ERROR_COUNT" -eq 0 ] || valid=0
 	json_add_boolean valid "$valid"
 	json_add_array warnings
 	json_add_string "" "Installation disables Taran and autostart. Blocking on backend failure is optional; direct access is the default."
-	json_add_string "" "Router-originated traffic and bootstrap DNS use the normal WAN route. Client DNS uses the tunnel."
+	json_add_string "" "Router traffic and rule-set downloads use WAN. In rules mode geosite DNS follows its profile; GeoIP uses the default DNS."
 	json_close_array
 	json_dump
 	[ "$valid" -eq 1 ]

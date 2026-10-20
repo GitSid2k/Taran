@@ -42,6 +42,19 @@ return baseclass.extend({
 		return !!value && value.length <= 15 && /^[A-Za-z0-9_.:-]+$/.test(value) && value !== 'lo' && value !== 'taran0'
 			? true : _('Укажите устройство LAN, например br-lan: до 15 символов; lo и taran0 использовать нельзя.');
 	},
+	rule: function(v, profiles) {
+		var errors = {};
+		if (v.enabled !== '1') return errors;
+		if (!['geosite', 'geoip'].includes(v.kind || 'geosite')) errors.kind = _('Выберите geosite или geoip.');
+		if (!/^[a-z0-9][a-z0-9@!_-]{0,79}$/.test(v.category || ''))
+			errors.category = _('Категория строчными буквами: youtube, category-ads-all, ru. Без префикса geosite: или geoip:.');
+		if (!['direct', 'block', 'proxy'].includes(v.action || 'direct')) errors.action = _('Выберите действие правила.');
+		if (v.action === 'proxy') {
+			var result = this.active('1', v.node, profiles);
+			if (result !== true) errors.node = result;
+		}
+		return errors;
+	},
 	active: function(enabled, selected, profiles) {
 		if (!selected) return enabled === '1' ? _('Сначала добавьте готовый профиль и выберите его здесь.') : true;
 		var node = profiles.find(function(item) { return item['.name'] === selected; });

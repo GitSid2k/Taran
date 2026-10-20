@@ -24,34 +24,46 @@ function validateProfile(section, value) {
 	return errors[this.option] || (this.option === 'enabled' && Object.keys(errors).length
 		? _('Проверьте параметры профиля: ') + errors[Object.keys(errors)[0]] : true);
 }
+function profileChoices(section, index, value) {
+	this.keylist = []; this.vallist = [];
+	validation.choices(uci.sections('taran', 'node'), value).forEach(function(choice) { this.value(choice[0], choice[1]); }, this);
+	return form.ListValue.prototype.renderWidget.apply(this, arguments);
+}
+function validateRule(section, value) {
+	if (this.option === 'enabled') value = this.formvalue(section);
+	var errors = validation.rule(profileValues(this, section, this.option, value), uci.sections('taran', 'node'));
+	return errors[this.option] || (this.option === 'enabled' && Object.keys(errors).length
+		? _('Проверьте правило: ') + errors[Object.keys(errors)[0]] : true);
+}
 
 return view.extend({
 	load: function() { return uci.load('taran'); },
 	render: function() {
 		var m = new form.Map('taran', _('Настройки Taran'),
-			_('Добавьте профиль, отметьте «Готов к выбору» и сохраните его. Затем выберите профиль, включите Taran и нажмите «Сохранить и применить».'));
+			_('Добавьте готовые профили соединений. Для выборочной маршрутизации включите режим «По правилам» и назначьте каждому правилу директ, блокировку или профиль. Затем сохраните настройки и включите Taran.'));
 		var s = m.section(form.NamedSection, 'global', 'taran', _('Общие настройки'));
 		s.addremove = false;
 		s.tab('connection', _('Подключение'));
 		s.tab('network', _('Сеть и DNS'));
 		var o = s.taboption('connection', form.Flag, 'enabled', _('Включить Taran'));
 		o.default = '0'; o.rmempty = false;
-		o.description = _('После установки Taran выключен. Включение направляет трафик выбранного LAN через VPN; перед подключением отключите Passwall2 и другие VPN.');
+		o.description = _('После установки Taran выключен. При включении трафик выбранного LAN обрабатывается Taran; перед запуском отключите Passwall2 и другие VPN.');
 		o = s.taboption('connection', form.Flag, 'autostart', _('Подключаться после перезагрузки'));
 		o.default = '0'; o.rmempty = false;
 		o.description = _('По умолчанию выключено. Подключение при загрузке возможно, только если включены и Taran, и эта отметка. Установка обновления отключает обе настройки.');
-		o = s.taboption('connection', form.ListValue, 'active_node', _('Активный профиль'));
-		o.renderWidget = function(section, index, value) {
-			this.keylist = []; this.vallist = [];
-			validation.choices(uci.sections('taran', 'node'), value).forEach(function(choice) { this.value(choice[0], choice[1]); }, this);
-			return form.ListValue.prototype.renderWidget.apply(this, arguments);
-		};
+		o = s.taboption('connection', form.ListValue, 'routing_mode', _('Режим маршрутизации'));
+		o.value('global', _('Весь LAN через профиль')); o.value('rules', _('По правилам geosite / geoip'));
+		o.default = 'global'; o.rmempty = false;
+		o = s.taboption('connection', form.ListValue, 'default_action', _('Если ни одно правило не подошло'));
+		o.value('proxy', _('Профиль по умолчанию')); o.value('direct', _('Директ — обычное подключение')); o.value('block', _('Блокировать'));
+		o.default = 'proxy'; o.rmempty = false; o.depends('routing_mode', 'rules');
+		o = s.taboption('connection', form.ListValue, 'active_node', _('Профиль по умолчанию'));
+		o.depends({ routing_mode: 'global' }); o.depends({ routing_mode: 'rules', default_action: 'proxy' });
+		o.renderWidget = profileChoices;
 		o.validate = function(section, value) {
 			return validation.active(this.section.formvalue(section, 'enabled'), value, uci.sections('taran', 'node'));
 		};
 		o.description = _('Черновик можно редактировать, но для подключения нужна отметка «Готов к выбору».');
-		o = s.taboption('connection', form.ListValue, 'routing_mode', _('Трафик через VPN'));
-		o.value('global', _('Весь трафик выбранного LAN')); o.default = 'global'; o.rmempty = false;
 		o = s.taboption('connection', form.ListValue, 'failure_policy', _('Если процесс VPN остановится'));
 		o.value('direct', _('Вернуть обычный доступ в Интернет'));
 		o.value('block', _('Блокировать Интернет для LAN')); o.default = 'direct'; o.rmempty = false;
@@ -63,10 +75,10 @@ return view.extend({
 		o = s.taboption('network', form.ListValue, 'ipv6_policy', _('IPv6 для LAN'));
 		o.value('block', _('Блокировать IPv6')); o.value('tunnel', _('Направлять через туннель'));
 		o.default = 'block'; o.rmempty = false;
-		o.description = _('Выбирайте туннель, только если ваш VPN-сервер поддерживает IPv6.');
-		o = s.taboption('network', form.Value, 'dns_server', _('DNS через туннель'));
+		o.description = _('Для IPv6 через профиль нужна поддержка на VPN-сервере. В режиме правил директ использует обычный IPv6 роутера.');
+		o = s.taboption('network', form.Value, 'dns_server', _('DNS для LAN'));
 		o.default = '9.9.9.9'; o.datatype = 'ip4addr'; o.rmempty = false;
-		o.description = _('IPv4-адрес DNS. Запросы устройств LAN по TCP/UDP 53 направляются через VPN; локальные имена .lan пока не поддержаны.');
+		o.description = _('IPv4-адрес DNS. В режиме правил geosite выбирает путь DNS по своему действию, для geoip используется путь по умолчанию. Локальные имена .lan пока не поддержаны.');
 		o = s.taboption('network', form.Value, 'bootstrap_dns', _('DNS для поиска VPN-сервера'));
 		o.default = '1.1.1.1'; o.datatype = 'ip4addr'; o.rmempty = false;
 		o.description = _('IPv4-адрес DNS. Используется напрямую через WAN только для определения адреса сервера подключения.');
@@ -127,6 +139,38 @@ return view.extend({
 		o = field('transport', form.Value, 'up_mbps', _('Отправка, Мбит/с'), 'hysteria2');
 		o = field('transport', form.Value, 'down_mbps', _('Приём, Мбит/с'), 'hysteria2');
 		o.description = _('Пустые поля скорости используют управление перегрузкой по умолчанию.');
+		s = m.section(form.GridSection, 'rule', _('Правила geosite / geoip'),
+			_('Работают в режиме «По правилам», сверху вниз до первого совпадения. Изменяйте порядок строк. Нужные наборы SagerNet загружаются через WAN при применении и хранятся до перезагрузки. Ошибка загрузки сохраняет работающую конфигурацию.'));
+		s.anonymous = true; s.addremove = true; s.sortable = true;
+		s.addbtntitle = _('Добавить правило');
+		s.addModalOptions = function(modal) {
+			modal.children.forEach(function(item) {
+				if (item.option === 'category') item.description = _('Примеры geosite: youtube, telegram, category-ads-all. Примеры geoip: ru, us. Только имя категории из SagerNet, без префикса.');
+				if (item.option === 'node') item.description = _('Выберите любой готовый VLESS или Hysteria2. При удалении профиля замените его во всех включённых правилах.');
+			});
+		};
+		function ruleField(type, key, label) {
+			var item = s.option(type, key, label); item.modalonly = null; item.validate = validateRule; return item;
+		}
+		o = ruleField(form.Flag, 'enabled', _('Включено')); o.default = '0'; o.rmempty = false; o.editable = true;
+		o = ruleField(form.ListValue, 'kind', _('Тип'));
+		o.value('geosite', _('geosite — домены')); o.value('geoip', _('geoip — IP назначения')); o.default = 'geosite'; o.rmempty = false;
+		o = ruleField(form.Value, 'category', _('Категория'));
+		o.placeholder = 'youtube'; o.rmempty = true;
+		o = ruleField(form.ListValue, 'action', _('Действие'));
+		o.value('direct', _('Директ')); o.value('block', _('Блокировать')); o.value('proxy', _('Через профиль'));
+		o.default = 'direct'; o.rmempty = false;
+		o.textvalue = function(section) {
+			var action = this.cfgvalue(section) || 'direct';
+			return { direct: _('Директ'), block: _('Блокировать'), proxy: _('Через профиль') }[action] || '%h'.format(action);
+		};
+		o = ruleField(form.ListValue, 'node', _('Профиль соединения'));
+		o.depends('action', 'proxy'); o.renderWidget = profileChoices;
+		o.textvalue = function(section) {
+			if (uci.get('taran', section, 'action') !== 'proxy') return '—';
+			var node = this.cfgvalue(section);
+			return '%h'.format(node ? (uci.get('taran', node, 'label') || node) : _('Не выбран'));
+		};
 		return m.render();
 	}
 });

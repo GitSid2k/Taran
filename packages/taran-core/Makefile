@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=taran-core
-PKG_VERSION:=0.3.0
+PKG_VERSION:=0.4.0
 PKG_RELEASE:=1
 
 include $(INCLUDE_DIR)/package.mk
@@ -12,7 +12,7 @@ define Package/taran-core
   SUBMENU:=VPN
   TITLE:=Taran LAN tunnel manager
   PKGARCH:=all
-  DEPENDS:=+uci +jshn +rpcd +firewall4 +ip-full +ca-bundle
+  DEPENDS:=+uci +jshn +rpcd +firewall4 +ip-full +ca-bundle +uclient-fetch
 endef
 
 define Package/taran-core/description

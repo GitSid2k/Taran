@@ -194,15 +194,15 @@ test('credentials, SNI, REALITY, Vision and bandwidth are validated', () => {
 	hy.primary.password = 'test'; hy.primary.up_mbps = '0';
 	hasError(backend(hy, 'validate', 1), 'invalid_bandwidth');
 });
-test('rendered configs use one proxy outbound, dedicated TUN and tunneled DNS', () => {
+test('rendered configs use profile and direct outbounds, dedicated TUN and tunneled DNS', () => {
 	for (const protocol of ['vless', 'hysteria2']) {
 		const config = backend(enabledProfile(protocol), 'render');
-		assert.equal(config.outbounds.length, 1);
+		assert.equal(config.outbounds.length, 2);
 		assert.equal(config.outbounds[0].type, protocol);
 		assert.equal(config.route.final, 'proxy');
 		assert.equal(config.inbounds[0].interface_name, 'taran0');
 		assert.equal(config.inbounds[0].auto_route, false);
-		assert.equal(config.dns.servers[1].detour, 'proxy');
+		assert.equal(config.dns.servers.find(s => s.tag === 'dns-proxy').detour, 'proxy');
 		assert.equal(config.inbounds[2].listen, '127.0.0.1');
 		assert.equal(config.outbounds[0].tls.insecure, false);
 	}
@@ -233,7 +233,7 @@ test('only supported release families pass the backend version gate', () => {
 		assert.equal(result.runtime_available, /^1\.(13|14)\.\d+$/.test(version));
 	}
 });
-test('direct and block policies work; unknown policy and rule routing are rejected', () => {
+test('direct and block policies work; rule routing is opt-in and unknown modes are rejected', () => {
 	const config = defaultConfig();
 	assert.equal(config.global.failure_policy, 'direct');
 	assert.equal(config.global.autostart, '0');
@@ -241,7 +241,58 @@ test('direct and block policies work; unknown policy and rule routing are reject
 	config.global.failure_policy = 'unknown';
 	hasError(backend(config, 'validate', 1), 'unsupported_policy');
 	config.global.failure_policy = 'block'; config.global.routing_mode = 'rules';
+	assert.equal(backend(config).valid, true);
+	config.global.routing_mode = 'unknown';
 	hasError(backend(config, 'validate', 1), 'unsupported_mode');
+});
+
+test('ordered geo rules use distinct profiles, direct and reject, with deduplicated SRS sets', () => {
+	const config = enabledProfile();
+	config.backup = { ...config.primary, protocol: 'hysteria2', password: 'HY_TEST' };
+	config.draft = { TYPE: 'node', enabled: '0' };
+	config.global.routing_mode = 'rules';
+	config.adblock = { TYPE: 'rule', enabled: '1', kind: 'geosite', category: 'category-ads-all', action: 'block' };
+	config.video = { TYPE: 'rule', enabled: '1', kind: 'geosite', category: 'youtube', action: 'proxy', node: 'backup' };
+	config.local = { TYPE: 'rule', enabled: '1', kind: 'geoip', category: 'ru', action: 'direct' };
+	config.duplicate = { ...config.video, node: 'primary' };
+	config.unfinished = { TYPE: 'rule', enabled: '0', category: '../unsafe' };
+	assert.equal(backend(config).valid, true);
+	const rendered = backend(config, 'render');
+	assert.deepEqual(rendered.outbounds.map(n => n.tag), ['proxy', 'node-backup', 'direct']);
+	assert.deepEqual(rendered.route.rule_set.map(r => r.tag), ['geosite-category-ads-all', 'geosite-youtube', 'geoip-ru']);
+	assert.ok(rendered.route.rule_set.every(r => r.type === 'local' && r.path.endsWith(r.tag + '.srs')));
+	assert.deepEqual(rendered.route.rules.slice(5), [
+		{ rule_set: 'geosite-category-ads-all', action: 'reject' },
+		{ rule_set: 'geosite-youtube', action: 'route', outbound: 'node-backup' },
+		{ rule_set: 'geoip-ru', action: 'route', outbound: 'direct' },
+		{ rule_set: 'geosite-youtube', action: 'route', outbound: 'proxy' }
+	]);
+	assert.equal(rendered.dns.reverse_mapping, true);
+	assert.equal(rendered.dns.rules[1].server, 'dns-node-backup');
+	assert.ok(rendered.dns.rules.every(r => r.rule_set !== 'geoip-ru'));
+	config.global.routing_mode = 'global';
+	assert.deepEqual(backend(config, 'render').route.rule_set, []);
+});
+
+test('geo rules validate category/action/profile references and never interpolate URLs or commands', () => {
+	for (const [options, code] of [
+		[{ category: '../ru' }, 'invalid_category'], [{ category: 'ru?x=1' }, 'invalid_category'],
+		[{ category: 'ru\n../unsafe' }, 'invalid_category'],
+		[{ category: '$(echo INJECTED)' }, 'invalid_category'], [{ kind: 'domain' }, 'invalid_rule_kind'],
+		[{ action: 'exec' }, 'invalid_rule_action'], [{ action: 'proxy', node: 'missing' }, 'missing_node'],
+		[{ action: 'proxy', node: 'bad;id' }, 'invalid_reference']
+	]) {
+		const config = enabledProfile();
+		config.rule = { TYPE: 'rule', enabled: '1', kind: 'geoip', category: 'ru', action: 'direct', ...options };
+		hasError(backend(config, 'validate', 1), code);
+	}
+	const config = defaultConfig();
+	Object.assign(config.global, { enabled: '1', routing_mode: 'rules', default_action: 'direct' });
+	assert.equal(backend(config).valid, true);
+	assert.equal(backend(config, 'render').route.final, 'direct');
+	config.global.default_action = 'block';
+	assert.equal(backend(config, 'render').route.rules.at(-1).action, 'reject');
+	assert.equal(backend(config, 'render').dns.rules.at(-1).action, 'reject');
 });
 test('firewall generation confines LAN, blocks bypass and intercepts TCP/UDP DNS', () => {
 	const output = shell(". tests/support/runtime.sh\n. packages/taran-core/files/usr/lib/taran/validation.sh\n. packages/taran-core/files/usr/lib/taran/runtime.sh\ntaran_firewall_render br-lan block block\n");

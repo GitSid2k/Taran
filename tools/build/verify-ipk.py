@@ -10,7 +10,7 @@ import tarfile
 
 EXPECTED = {
     "taran-core": {
-        "depends": {"libc", "uci", "jshn", "rpcd", "firewall4", "ip-full", "ca-bundle"},
+        "depends": {"libc", "uci", "jshn", "rpcd", "firewall4", "ip-full", "ca-bundle", "uclient-fetch"},
         "files": {
             "etc/config/taran": 0o600,
             "etc/init.d/taran": 0o755,
@@ -80,13 +80,13 @@ def verify(package):
         assert name in EXPECTED, f"Unexpected package: {name}"
         expected = EXPECTED[name]
         assert metadata["Architecture"] == "all", metadata
-        assert metadata["Version"] == "0.3.0-r1", metadata
+        assert metadata["Version"] == "0.4.0-r1", metadata
         dependencies = {re.split(r"\s|\(", item.strip(), 1)[0]
                         for item in metadata.get("Depends", "").split(",") if item.strip()}
         assert dependencies <= expected["depends"], (name, dependencies)
         assert expected["depends"] - {"libc"} <= dependencies, (name, dependencies)
         if name == "luci-app-taran":
-            assert "taran-core (>= 0.3.0-r1)" in metadata["Depends"], metadata
+            assert "taran-core (>= 0.4.0-r1)" in metadata["Depends"], metadata
         scripts = {}
         for entry in entries.values():
             assert not entry.issym() and not entry.islnk(), entry.name

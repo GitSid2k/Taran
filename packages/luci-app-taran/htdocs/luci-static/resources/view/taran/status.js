@@ -15,6 +15,7 @@ var controls = {};
 var errors = {
 	unsupported_sing_box: _('Нужен sing-box версии 1.13.x или 1.14.x с поддержкой gVisor, QUIC и uTLS.'),
 	invalid_configuration: _('Исправьте ошибки профиля в настройках.'),
+	rule_set_download_failed: _('Не удалось загрузить geosite/geoip. Проверьте категорию, доступ к raw.githubusercontent.com и время роутера. Работающая конфигурация сохранена.'),
 	disable_flow_offloading: _('Отключите программное и аппаратное ускорение потоков в настройках брандмауэра.'),
 	conflicting_policy_routing: _('Обнаружены другие правила маршрутизации. Отключите PBR или другой VPN перед запуском Taran.'),
 	lan_device_missing: _('Устройство LAN не найдено. Проверьте его имя в настройках.'),

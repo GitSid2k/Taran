@@ -5,7 +5,7 @@ taran_header() {
 	taran_backend_supported && available=1
 	json_init
 	json_add_int schema_version 1
-	json_add_string version "0.3.0"
+	json_add_string version "0.4.0"
 	json_add_string stage "lan-tun"
 	json_add_boolean runtime_available "$available"
 }

@@ -29,7 +29,7 @@ def run(*args, check=True, **kwargs):
     return result
 
 
-def serve():
+def serve(dns_log=None):
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             body = self.client_address[0].encode()
@@ -45,10 +45,15 @@ def serve():
             server.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
         server.server_bind(); server.server_activate()
         threading.Thread(target=server.serve_forever, daemon=True).start()
-    def answer(query):
+    def answer(query, peer):
         end = 12
+        labels = []
         while query[end]:
+            labels.append(query[end+1:end+1+query[end]].decode())
             end += 1 + query[end]
+        if dns_log:
+            with open(dns_log, "a") as log:
+                log.write(json.dumps({"name": ".".join(labels), "source": peer[0]}) + "\n")
         end += 5
         qtype = struct.unpack("!H", query[end-4:end-2])[0]
         data = ipaddress.ip_address("203.0.113.7" if qtype == 1 else "2001:db8::7").packed
@@ -57,23 +62,26 @@ def serve():
     def udp_loop():
         while True:
             query, peer = udp.recvfrom(65535)
-            udp.sendto(answer(query), peer)
+            udp.sendto(answer(query, peer), peer)
     threading.Thread(target=udp_loop, daemon=True).start()
-    echo = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); echo.bind(("0.0.0.0", 9999))
-    def echo_loop():
+    def echo_loop(echo):
         while True:
             data, peer = echo.recvfrom(65535)
             echo.sendto(data + b":" + peer[0].encode(), peer)
-    threading.Thread(target=echo_loop, daemon=True).start()
+    # Each alias must reply from the queried destination IP, not the primary
+    # address selected by a wildcard UDP socket (connected UDP drops that reply).
+    for address in ("10.200.0.2", "203.0.113.7"):
+        echo = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); echo.bind((address, 9999))
+        threading.Thread(target=echo_loop, args=(echo,), daemon=True).start()
     tcp = socket.socket(); tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); tcp.bind(("0.0.0.0", 53)); tcp.listen()
     while True:
-        connection, _ = tcp.accept()
+        connection, peer = tcp.accept()
         with connection:
             size = struct.unpack("!H", connection.recv(2))[0]
             query = b""
             while len(query) < size:
                 query += connection.recv(size-len(query))
-            response = answer(query)
+            response = answer(query, peer)
             connection.sendall(struct.pack("!H", len(response)) + response)
 
 
@@ -139,6 +147,9 @@ def main():
             ns(client.pid, "ip", "-6", "route", "add", "default", "via", "fd00:88::1")
             ns(server.pid, "ip", "route", "add", "default", "via", "10.200.0.1")
             ns(server.pid, "ip", "-6", "route", "add", "default", "via", "fd00:200::1")
+            for address in ("10.200.0.3/24", "10.200.0.4/24", "203.0.113.7/32"):
+                ns(server.pid, "ip", "addr", "add", address, "dev", "wan-peer")
+            run("ip", "route", "add", "203.0.113.7/32", "via", "10.200.0.2")
             run("sysctl", "-w", "net.ipv4.ip_forward=1", "net.ipv6.conf.all.forwarding=1")
             run("nft", "-f", "-", input='table inet fw4 {\n chain forward {\n type filter hook forward priority 0; policy drop;\n ct state established,related accept\n iifname "br-lan" oifname "wan-test" accept\n }\n chain input { type filter hook input priority 0; policy accept; }\n}\n')
             run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=test.taran.invalid",
@@ -164,8 +175,17 @@ def main():
                         "private_key": reality_keys["PrivateKey"], "short_id": ["abcd"]}}
                 if use_obfs: inbound["obfs"] = {"type": "salamander", "password": obfs}
                 inbounds.append(inbound)
-            (work/"server.json").write_text(json.dumps({"log": {"disabled": True}, "inbounds": inbounds, "outbounds": [{"type": "direct"}]}))
-            spawn("nsenter", "-t", str(server.pid), "-n", "--", sys.executable, __file__, "serve")
+            inbounds.extend([
+                {"type": "vless", "tag": "rules-vless", "listen": "::", "listen_port": 8451, "tls": tls, "users": [{"uuid": uuid}]},
+                {"type": "hysteria2", "tag": "rules-hy2", "listen": "::", "listen_port": 8452, "tls": tls, "users": [{"password": password}]}
+            ])
+            (work/"server.json").write_text(json.dumps({"log": {"disabled": True}, "inbounds": inbounds,
+                "outbounds": [{"type": "direct", "tag": "normal"},
+                              {"type": "direct", "tag": "via-vless", "inet4_bind_address": "10.200.0.3"},
+                              {"type": "direct", "tag": "via-hy2", "inet4_bind_address": "10.200.0.4"}],
+                "route": {"rules": [{"inbound": "rules-vless", "action": "route", "outbound": "via-vless"},
+                                    {"inbound": "rules-hy2", "action": "route", "outbound": "via-hy2"}], "final": "normal"}}))
+            spawn("nsenter", "-t", str(server.pid), "-n", "--", sys.executable, __file__, "serve", str(work/"dns-packets.jsonl"))
             run(str(binaries/"sing-box-1.14.1"), "check", "-c", str(work/"server.json"))
             server_log = open(work/"server.log", "w")
             server_process = sp.Popen(["nsenter", "-t", str(server.pid), "-n", "--", str(binaries/"sing-box-1.14.1"), "run", "-c", str(work/"server.json")], stdout=server_log, stderr=server_log)
@@ -196,7 +216,10 @@ case "$1" in prepare) taran_prepare ;; run) taran_run ;; stop) taran_teardown ;;
                                       "password": password, "transport": transport, "flow": flow, "ws_path": "/taran", "grpc_service_name": "taran"}}
                 if use_obfs: config["primary"]["obfs_password"] = obfs
                 if port == 8450: config["primary"].update(tls_mode="reality", reality_public_key=reality_keys["PublicKey"], reality_short_id="abcd")
-                text = "SECTIONS=(global primary)\n"
+                write_fixture(config)
+                return config
+            def write_fixture(config):
+                text = "SECTIONS=(" + " ".join(shlex.quote(s) for s in config) + ")\n"
                 for section, values in config.items():
                     for key, value in values.items(): text += f"CFG[{shlex.quote(section+'.'+key)}]={shlex.quote(value)}\n"
                 (work/"fixture.sh").write_text(text)
@@ -316,6 +339,100 @@ case "$1" in prepare) taran_prepare ;; run) taran_run ;; stop) taran_teardown ;;
                 assert "203.0.113.7" in answer.stdout, ("Direct UDP/TCP DNS did not recover", answer.stdout)
             assert (work/"runtime/config.json").exists(), "Retry configuration was lost"
             print("PASS direct policy: startup failure, VPN traffic, backend crash, direct LAN and DNS recovery", flush=True)
+            # Local deterministic upstream for the real preparation/download/check path.
+            upstream = work/"upstream"; upstream.mkdir()
+            for category, rules in {
+                "geosite-test-block": [{"domain": ["blocked.taran.invalid"]}],
+                "geosite-test-vless": [{"domain": ["vless.taran.invalid"]}],
+                "geosite-test-hy2": [{"domain": ["hy.taran.invalid"]}],
+                "geosite-test-direct": [{"domain": ["direct.taran.invalid"]}],
+                "geoip-test-net": [{"ip_cidr": ["10.200.0.3/32"]}]
+            }.items():
+                source = upstream/(category + ".json")
+                source.write_text(json.dumps({"version": 3, "rules": rules}))
+                run(str(binaries/"sing-box-1.13.13"), "rule-set", "compile", "--output", str(upstream/(category + ".srs")), str(source))
+            downloader = test_bin/"uclient-fetch"
+            downloader.write_text('#!/bin/bash\nwhile [ "$#" -gt 0 ]; do case "$1" in -O) output="$2"; shift ;; https://*) url="$1" ;; esac; shift; done\n' +
+                f'printf "%s\\n" "$url" >> {shlex.quote(str(work/"downloads.log"))}\n' +
+                f'cp {shlex.quote(str(upstream))}/"${{url##*/}}" "$output"\n')
+            downloader.chmod(0o755)
+            config = fixture(*variants[0], policy="direct")
+            config["global"].update(routing_mode="rules", default_action="direct", active_node="")
+            config["primary"]["server_port"] = "8451"
+            config["second"] = dict(config["primary"], protocol="hysteria2", server_port="8452")
+            for name, kind, category, action, node in (
+                ("ads", "geosite", "test-block", "block", ""),
+                ("vless", "geosite", "test-vless", "proxy", "primary"),
+                ("hy", "geosite", "test-hy2", "proxy", "second"),
+                ("same_later", "geosite", "test-hy2", "block", ""),
+                ("plain", "geosite", "test-direct", "direct", ""),
+                ("ip", "geoip", "test-net", "proxy", "second")
+            ):
+                config[name] = {"TYPE": "rule", "enabled": "1", "kind": kind, "category": category, "action": action, "node": node}
+            write_fixture(config)
+            run("bash", str(wrapper), "prepare")
+            run(str(binaries/"sing-box-1.13.13"), "check", "-c", str(work/"runtime/config.json"))
+            debug_config = json.loads((work/"runtime/config.json").read_text())
+            debug_config["log"] = {"level": "debug"}
+            (work/"runtime/config.json").write_text(json.dumps(debug_config))
+            worker = spawn("bash", str(wrapper), "run")
+            for _ in range(100):
+                if (work/"runtime/ready").exists() or worker.poll() is not None: break
+                time.sleep(.1)
+            assert (work/"runtime/ready").exists(), (work/"runtime/backend.log").read_text()
+            # curl resolves using the DNS interception, then the TUN reverse mapping/sniffer.
+            def site(name):
+                address = ns(client.pid, "dig", "@9.9.9.9", name, "A", "+short", "+time=2", "+tries=1", check=False)
+                if "203.0.113.7" not in address.stdout: return address
+                return ns(client.pid, "curl", "--noproxy", "*", "--resolve", name + ":18080:203.0.113.7", "-fsS", "--max-time", "4", "http://" + name + ":18080/", check=False)
+            for name, expected in (("vless", "10.200.0.3"), ("hy", "10.200.0.4"), ("direct", "10.200.0.1")):
+                result = site(name + ".taran.invalid")
+                assert result.stdout.strip() == expected, (name, result.stdout, result.stderr, (work/"runtime/backend.log").read_text())
+                packets = [json.loads(line) for line in (work/"dns-packets.jsonl").read_text().splitlines()]
+                assert any(p["name"] == name + ".taran.invalid" and p["source"] == expected for p in packets), ("DNS used wrong profile", name, packets[-5:])
+                # Raw UDP has no HTTP Host/SNI: this exercises DNS reverse mapping.
+                udp = 'import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(4); s.sendto(b"geo",("203.0.113.7",9999)); print(s.recv(200).decode())'
+                echoed = ns(client.pid, "python3", "-c", udp, check=False)
+                assert echoed.stdout.strip() == "geo:" + expected, ("DNS mapping did not route UDP", name, echoed.stderr, (work/"runtime/backend.log").read_text()[-10000:])
+            assert "203.0.113.7" not in site("blocked.taran.invalid").stdout, "Blocked geosite DNS returned an address"
+            assert ns(client.pid, "curl", "--noproxy", "*", "--resolve", "blocked.taran.invalid:18080:203.0.113.7", "-fsS", "--max-time", "3", "http://blocked.taran.invalid:18080/", check=False).returncode != 0, "Blocked geosite escaped via cached/custom DNS"
+            assert fetch("http://10.200.0.3:18080/").stdout == "10.200.0.4", "GeoIP did not choose Hysteria2"
+            assert fetch().stdout == "10.200.0.1", "Default direct did not use router WAN"
+            saved = (work/"runtime/config.json").read_bytes()
+            config["broken"] = {"TYPE": "rule", "enabled": "1", "kind": "geosite", "category": "test-missing", "action": "block"}
+            write_fixture(config)
+            assert run("bash", str(wrapper), "prepare", check=False).returncode != 0
+            assert (work/"runtime/error").read_text().strip() == "rule_set_download_failed"
+            assert (work/"runtime/config.json").read_bytes() == saved
+            assert site("hy.taran.invalid").stdout.strip() == "10.200.0.4", "Failed rule-set download interrupted working VPN"
+            # Invalid SRS must not enter the cache either.
+            (upstream/"geosite-test-missing.srs").write_text("not an SRS")
+            assert run("bash", str(wrapper), "prepare", check=False).returncode != 0
+            assert not (work/"runtime/rule-sets/geosite-test-missing.srs").exists()
+            assert (work/"runtime/config.json").read_bytes() == saved
+            downloads = (work/"downloads.log").read_text().splitlines()
+            assert downloads.count("https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-test-hy2.srs") == 1, "Duplicate rule-set was downloaded twice"
+            (work/"disabled").touch(); worker.terminate(); worker.wait(timeout=10)
+            assert fetch().stdout == "192.168.88.2", "Rule routing stop did not restore LAN"
+            (work/"disabled").unlink()
+            # Swap the first matching rule to block, then use a blocking fallback.
+            del config["broken"]
+            config["hy"]["action"] = "block"
+            config["global"]["default_action"] = "block"
+            write_fixture(config)
+            run("bash", str(wrapper), "prepare")
+            worker = spawn("bash", str(wrapper), "run")
+            for _ in range(100):
+                if (work/"runtime/ready").exists(): break
+                time.sleep(.1)
+            assert fetch().returncode != 0, "Default block allowed unmatched traffic"
+            assert site("hy.taran.invalid").returncode != 0 or "203.0.113.7" not in site("hy.taran.invalid").stdout
+            assert site("vless.taran.invalid").stdout.strip() == "10.200.0.3", "Explicit profile did not override default block"
+            assert site("direct.taran.invalid").stdout.strip() == "10.200.0.1", "Explicit direct did not override default block"
+            (work/"disabled").touch(); worker.terminate(); worker.wait(timeout=10)
+            assert fetch().stdout == "192.168.88.2"
+            (work/"disabled").unlink()
+            print("PASS ordered geosite/GeoIP: concurrent VLESS and Hysteria2, direct/block, DNS, cache, download failure preserves working VPN, stop restores LAN", flush=True)
             # Recreate a stale old guard, discard metadata, then simulate uninstall.
             fixture(*variants[0], policy="block")
             run("bash", str(wrapper), "prepare")
@@ -342,5 +459,5 @@ case "$1" in prepare) taran_prepare ;; run) taran_run ;; stop) taran_teardown ;;
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] == "serve": serve()
+    if len(sys.argv) > 1 and sys.argv[1] == "serve": serve(sys.argv[2] if len(sys.argv) > 2 else None)
     else: main()

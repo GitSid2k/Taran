@@ -16,9 +16,11 @@ config_get() {
 
 config_foreach() {
 	local __callback="$1" __filter="${2:-}" __section
+	shift
+	[ "$#" -eq 0 ] || shift
 	for __section in "${SECTIONS[@]}"; do
 		if [ -z "$__filter" ] || [ "${CFG[$__section.TYPE]}" = "$__filter" ]; then
-			"$__callback" "$__section"
+			"$__callback" "$__section" "$@"
 		fi
 	done
 }
