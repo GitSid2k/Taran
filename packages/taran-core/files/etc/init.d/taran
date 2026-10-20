@@ -27,11 +27,15 @@ taran_procd_instance() {
 	procd_close_instance
 }
 
+# Retain the service registration and UCI reload trigger with no instances.
+# A later default_prerm stop can then delete it exactly once.
+taran_procd_empty() { :; }
+
 reload_service() {
 	local enabled
 	enabled="$(uci -q get taran.global.enabled)"
 	if [ "$enabled" = 0 ]; then
-		procd_kill taran
+		rc_procd taran_procd_empty || return 1
 		/usr/sbin/taran teardown
 		return
 	fi

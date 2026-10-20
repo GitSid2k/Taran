@@ -1,6 +1,6 @@
-# Taran 0.2.1: установка и подключение на NanoPi R6S
+# Taran 0.2.2: установка и подключение на NanoPi R6S
 
-Версия пакетов: **0.2.1-r1**. Поддерживаются VLESS и Hysteria2.
+Версия пакетов: **0.2.2-r1**. Поддерживаются VLESS и Hysteria2.
 Пакет `taran-awg` пока содержит только декларацию адаптера.
 
 ## Перед обновлением
@@ -24,16 +24,16 @@ Taran проверяет конфликты и не удаляет чужие п
 
 ## Установка
 
-Скачать [релиз v0.2.1](https://github.com/GitSid2k/Taran/releases/tag/v0.2.1).
+Скачать [релиз v0.2.2](https://github.com/GitSid2k/Taran/releases/tag/v0.2.2).
 При обновлении рабочего Taran сначала выполнить `taran stop`.
 Для обновления с 0.1.0 этот шаг не нужен: runtime в ней отсутствовал.
 
 Через LuCI «Система → Программное обеспечение → Загрузить пакет» установить
 файлы по одному, дожидаясь успешного завершения:
 
-1. `taran-core_0.2.1-r1_all.ipk`
-2. `taran-awg_0.2.1-r1_all.ipk`
-3. `luci-app-taran_0.2.1-r1_all.ipk`
+1. `taran-core_0.2.2-r1_all.ipk`
+2. `taran-awg_0.2.2-r1_all.ipk`
+3. `luci-app-taran_0.2.2-r1_all.ipk`
 
 Другой вариант: передать три файла и SHA256SUMS в /tmp/taran-packages и по SSH:
 
@@ -41,7 +41,7 @@ Taran проверяет конфликты и не удаляет чужие п
 cd /tmp/taran-packages
 sha256sum -c SHA256SUMS
 # Продолжать только после трёх OK.
-opkg install ./taran-core_0.2.1-r1_all.ipk ./taran-awg_0.2.1-r1_all.ipk ./luci-app-taran_0.2.1-r1_all.ipk
+opkg install ./taran-core_0.2.2-r1_all.ipk ./taran-awg_0.2.2-r1_all.ipk ./luci-app-taran_0.2.2-r1_all.ipk
 /etc/init.d/rpcd reload
 ```
 
@@ -49,6 +49,28 @@ opkg install ./taran-core_0.2.1-r1_all.ipk ./taran-awg_0.2.1-r1_all.ipk ./luci-a
 Меню: Службы / Services → Taran → Настройки. Существующая конфигурация UCI сохраняется,
 включая именованные профили прежних версий.
 Новые необязательные поля получают значения по умолчанию из backend.
+
+### Сообщение service delete (Not found) при обновлении с 0.2.0/0.2.1
+
+В старом пакете остановка из prerm-pkg удаляла регистрацию procd, после чего
+стандартный default_prerm пытался удалить её ещё раз. В LuCI это сообщение
+попадало в раздел «Ошибки», хотя пакет мог успешно установиться.
+На R6S установка core 0.2.1-r1 после такого сообщения подтверждена выводом
+`Status: install user installed` и корректным `taran status`.
+
+В 0.2.2 явное отключение оставляет пустую регистрацию и UCI reload trigger;
+обработчик удаления пакета удаляет службу один раз. При переходе со старой
+версии сообщение может появиться ещё раз: выполняется старый prerm.
+Проверить результат можно без запуска подключения:
+
+```sh
+opkg status taran-core | sed -n '/^Package:/p; /^Version:/p; /^Status:/p'
+taran status
+```
+
+Ожидается Version 0.2.2-r1 и Status install user installed. Если подключения
+ещё нет, state=stopped и runtime_ready=false — нормальное состояние.
+Перепрошивка, сброс настроек и --force-depends для этого не нужны.
 
 ## Профиль
 

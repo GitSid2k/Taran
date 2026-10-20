@@ -285,6 +285,48 @@ reload_service
 	assert.ok(output.includes('command /usr/libexec/taran-run'));
 });
 
+test('disabled reload retains an empty procd service; reported transaction failures propagate', () => {
+	const setup = '. ' + quote(init) + `
+uci() { printf 0; }
+/usr/sbin/taran() { [ "$1" = teardown ] || exit 99; printf 'teardown\\n'; }
+procd_kill() { printf 'unexpected service delete\\n' >&2; return 4; }
+procd_open_instance() { exit 99; }
+`;
+	assert.equal(shell(setup + `
+rc_procd() { "$@"; printf 'empty service retained\\n'; }
+reload_service
+`), 'empty service retained\nteardown\n');
+	assert.equal(shell(setup + 'rc_procd() { return 7; }\nreload_service\n', 1), '');
+});
+
+test('explicit stop and package removal delete the procd service once, even after repeated stop', () => {
+	const setup = '. ' + quote(init) + '\n. packages/taran-core/files/usr/lib/taran/runtime.sh\n' + `
+REGISTERED=0
+uci() { case "$1" in -q) printf 0 ;; set|commit) return 0 ;; *) exit 99 ;; esac; }
+taran_status() { :; }
+taran_teardown() { printf 'teardown\\n'; }
+/usr/sbin/taran() { taran_teardown; }
+rc_procd() { "$@"; REGISTERED=1; }
+procd_kill() {
+	[ "$REGISTERED" = 1 ] || { printf 'service delete: Not found\\n' >&2; return 4; }
+	REGISTERED=0; printf 'service deleted\\n'
+}
+/etc/init.d/taran() { [ "$1" = reload ] || exit 99; reload_service; }
+`;
+	const output = shell(setup + `
+# Explicit user stop, then the prerm-pkg stop, then default_prerm's stop.
+taran_control stop || exit 90
+taran_control stop || exit 91
+[ "$REGISTERED" = 1 ] || exit 92
+procd_kill taran || exit 93
+`);
+	assert.equal(output, 'teardown\nteardown\nservice deleted\n');
+	assert.equal(shell(setup + `
+rc_procd() { return 7; }
+taran_control stop
+`, 1), '', 'failed procd update must not report success or remove the guard');
+});
+
 test('early guard starts before firewall and exposes no RPC action', () => {
 	const guard = read('packages/taran-core/files/etc/init.d/taran-guard');
 	assert.ok(guard.includes('START=18'));

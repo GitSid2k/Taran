@@ -273,8 +273,13 @@ taran_control() {
 	case "$action" in
 		stop)
 			uci set taran.global.enabled=0 && uci commit taran || return 1
-			/etc/init.d/taran stop >/dev/null 2>&1
-			taran_teardown || result=1
+			# Empty the procd instance but retain registration for config triggers
+			# and the package framework's subsequent, single service deletion.
+			if /etc/init.d/taran reload >/dev/null 2>&1; then
+				taran_teardown || result=1
+			else
+				result=1
+			fi
 			;;
 		start)
 			previous="$(uci -q get taran.global.enabled)"

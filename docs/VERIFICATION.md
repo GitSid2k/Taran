@@ -1,4 +1,29 @@
-# Проверка Taran 0.2.1
+# Проверка Taran 0.2.2
+
+## Повторная остановка procd в 0.2.2
+
+Регрессионный набор: 26 проверок (21 runtime и 5 LuCI).
+Добавлены повторное отключение перед удалением пакета, сохранение пустой
+регистрации и обработка ошибки, которую возвращает транзакция procd.
+
+На настоящих rc.common, procd.sh и jshn из закреплённого SDK 24.10.2
+выполнен отдельный tests/procd-lifecycle.py. UCI, ubus и работа backend
+заменены локальными макетами; настройки компьютера и роутера не изменяются.
+Проверены одно и два явных отключения, пустой список instances, сохранённый
+триггер UCI и одно последующее удаление службы стандартным init stop.
+Прежняя версия на том же стенде воспроизводит service delete (Not found).
+Это не испытание полного opkg или самого демона procd на R6S.
+
+Повторить после подготовки SDK:
+
+```sh
+python3 tests/procd-lifecycle.py "$PWD" /home/taranbuild/work/taran/openwrt-sdk-24.10.2-rockchip-armv8_gcc-13.3.0_musl.Linux-x86_64
+```
+
+Пользователь подтвердил на R6S: taran-core 0.2.1-r1 имеет
+Status install user installed, config_loaded=true, runtime_available=true,
+state=stopped, error_code пустой, node_count=0, lan_guard_installed=false.
+Установка 0.2.2 и реальные подключения на этом роутере ещё не проверены.
 
 ## Настройки LuCI в 0.2.1
 
@@ -22,7 +47,7 @@ checkbox, а не по переданному валидатору значен�
 
 ## Локальные тесты
 
-`node tests/check.mjs`: набор из 24 проверок (19 runtime и 5 LuCI).
+`node tests/check.mjs`: набор из 26 проверок (21 runtime и 5 LuCI).
 Проверяются shell/JS/JSON, defaults, включённые и незавершённые профили,
 UUID/SNI/REALITY/Vision/пароли, порты и ссылки, JSON-экранирование, отсутствие
 секретов в диагностике, версия backend, маршруты DNS в генераторе, фиксированный
