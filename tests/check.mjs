@@ -24,7 +24,9 @@ function test(name, fn) {
 const quote = text => "'" + String(text).replaceAll("'", "'\\''") + "'";
 function shell(script, expected = 0) {
 	const result = spawnSync(bash, ['--noprofile', '--norc', '-s'], {
-		cwd: root, input: script, encoding: 'utf8', timeout: 30000,
+		// Git Bash creates many short-lived base64 helpers for the JSON recorder.
+		// Large multi-profile fixtures need more time on Windows than in Linux CI.
+		cwd: root, input: script, encoding: 'utf8', timeout: process.platform === 'win32' ? 120000 : 30000,
 		env: { ...process.env, LC_ALL: 'C', BASH_ENV: '' }
 	});
 	assert.ifError(result.error);
