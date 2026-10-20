@@ -14,6 +14,7 @@ import shlex
 import shutil
 import signal
 import socket
+import ssl
 import struct
 import subprocess as sp
 import sys
@@ -29,7 +30,7 @@ def run(*args, check=True, **kwargs):
     return result
 
 
-def serve(dns_log=None):
+def serve(dns_log=None, certificate=None, key=None):
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             body = self.client_address[0].encode()
@@ -45,6 +46,16 @@ def serve(dns_log=None):
             server.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
         server.server_bind(); server.server_activate()
         threading.Thread(target=server.serve_forever, daemon=True).start()
+    if certificate:
+        class Health(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(204); self.end_headers()
+            def log_message(self, *_): pass
+        health=http.server.HTTPServer(('0.0.0.0',18443),Health)
+        context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certificate,key)
+        health.socket=context.wrap_socket(health.socket,server_side=True)
+        threading.Thread(target=health.serve_forever,daemon=True).start()
     def answer(query, peer):
         end = 12
         labels = []
@@ -153,7 +164,7 @@ def main():
             run("sysctl", "-w", "net.ipv4.ip_forward=1", "net.ipv6.conf.all.forwarding=1")
             run("nft", "-f", "-", input='table inet fw4 {\n chain forward {\n type filter hook forward priority 0; policy drop;\n ct state established,related accept\n iifname "br-lan" oifname "wan-test" accept\n }\n chain input { type filter hook input priority 0; policy accept; }\n}\n')
             run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=test.taran.invalid",
-                "-addext", "subjectAltName=DNS:test.taran.invalid", "-keyout", str(work/"key.pem"), "-out", str(work/"cert.pem"))
+                "-addext", "subjectAltName=DNS:test.taran.invalid,IP:10.200.0.2", "-keyout", str(work/"key.pem"), "-out", str(work/"cert.pem"))
             os.environ["SSL_CERT_FILE"] = str(work/"cert.pem")
             uuid = "00000000-0000-4000-8000-000000000001"
             password = secrets.token_urlsafe(24); obfs = secrets.token_urlsafe(24)
@@ -185,7 +196,7 @@ def main():
                               {"type": "direct", "tag": "via-hy2", "inet4_bind_address": "10.200.0.4"}],
                 "route": {"rules": [{"inbound": "rules-vless", "action": "route", "outbound": "via-vless"},
                                     {"inbound": "rules-hy2", "action": "route", "outbound": "via-hy2"}], "final": "normal"}}))
-            spawn("nsenter", "-t", str(server.pid), "-n", "--", sys.executable, __file__, "serve", str(work/"dns-packets.jsonl"))
+            spawn("nsenter", "-t", str(server.pid), "-n", "--", sys.executable, __file__, "serve", str(work/"dns-packets.jsonl"), str(work/'cert.pem'), str(work/'key.pem'))
             run(str(binaries/"sing-box-1.14.1"), "check", "-c", str(work/"server.json"))
             server_log = open(work/"server.log", "w")
             server_process = sp.Popen(["nsenter", "-t", str(server.pid), "-n", "--", str(binaries/"sing-box-1.14.1"), "run", "-c", str(work/"server.json")], stdout=server_log, stderr=server_log)
@@ -223,6 +234,36 @@ case "$1" in prepare) taran_prepare ;; run) taran_run ;; stop) taran_teardown ;;
                 for section, values in config.items():
                     for key, value in values.items(): text += f"CFG[{shlex.quote(section+'.'+key)}]={shlex.quote(value)}\n"
                 (work/"fixture.sh").write_text(text)
+            # Real updater profile probe. Only the public 204 endpoints are
+            # redirected to our TLS server; SOCKS, credentials and sing-box are real.
+            updater=(project/'tools/router/taran-safe-update-0.4.0.sh').read_text()
+            updater=updater.split('[ "$(id -u)" = 0 ]',1)[0]
+            updater=updater.replace('. /lib/functions.sh', ':')
+            updater=updater.replace('. /usr/share/libubox/jshn.sh', ':')
+            updater=updater.replace('/usr/lib/taran/sing-box.sh',str(project/'packages/taran-core/files/usr/lib/taran/sing-box.sh'))
+            (work/'updater-functions.sh').write_text(updater)
+            probe_wrapper=work/'probe-wrapper.sh'
+            probe_wrapper.write_text(common.split('case "$1" in prepare)',1)[0] + '\n. ' + shlex.quote(str(work/'updater-functions.sh')) +
+                '\nexport PATH=' + shlex.quote(str(test_bin)) + ':$PATH\nSTATE=' + shlex.quote(str(work/'probe')) + '\nmkdir -p "$STATE"\nprobe_profile primary\n')
+            curl_double=test_bin/'curl'
+            curl_double.write_text('#!/usr/bin/python3\nimport os,sys\nargs=["https://10.200.0.2:18443/generate_204" if a.startswith("https://") else a for a in sys.argv[1:]]\nos.execv("/usr/bin/curl",["curl","--cacert",' + repr(str(work/'cert.pem')) + ']+args)\n')
+            curl_double.chmod(0o755)
+            for index in (0,4):
+                fixture(*variants[index])
+                checked=run('bash',str(probe_wrapper),check=False)
+                assert checked.returncode==0, ('Updater probe failed',variants[index][0],(work/'probe/probe.log').read_text())
+            broken=fixture(*variants[0]); broken['primary']['server_port']='1'; write_fixture(broken)
+            assert run('bash',str(probe_wrapper),check=False).returncode!=0, 'Updater accepted an unreachable profile'
+            # A healthy foreign listener must not conceal failure to bind our probe.
+            foreign_config=work/'foreign-proxy.json'
+            foreign_config.write_text(json.dumps({'log':{'disabled':True},'inbounds':[{'type':'mixed','listen':'127.0.0.1','listen_port':10809}], 'outbounds':[{'type':'direct'}]}))
+            foreign=spawn(str(binaries/'sing-box-1.14.1'),'run','-c',str(foreign_config)); time.sleep(.3)
+            fixture(*variants[0])
+            assert run('bash',str(probe_wrapper),check=False).returncode!=0, 'Foreign listener falsely confirmed a profile'
+            assert foreign.poll() is None, 'Updater killed a foreign process'
+            foreign.terminate(); foreign.wait(timeout=5)
+            curl_double.unlink()
+            print('PASS safe updater: real HTTPS through VLESS/Hysteria2; unreachable profile and occupied probe port rejected',flush=True)
             assert fetch().stdout == "192.168.88.2", "Baseline direct LAN route is broken"
             old_dns_code = 'import socket,ipaddress; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(1); s.bind(("192.168.88.2",55555)); s.connect(("192.168.88.1",53)); s.send(bytes.fromhex("1234010000010000000000000474657374076578616d706c650000010001"));\ntry: print(ipaddress.ip_address(s.recv(512)[-4:]))\nexcept OSError: print("BLOCKED")'
             assert ns(client.pid, "python3", "-c", old_dns_code).stdout.strip() == "198.51.100.55"
@@ -459,5 +500,5 @@ case "$1" in prepare) taran_prepare ;; run) taran_run ;; stop) taran_teardown ;;
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] == "serve": serve(sys.argv[2] if len(sys.argv) > 2 else None)
+    if len(sys.argv) > 1 and sys.argv[1] == "serve": serve(*sys.argv[2:])
     else: main()

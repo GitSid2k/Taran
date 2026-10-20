@@ -16,3 +16,4 @@ jobs:
         with:
           node-version: '22'
       - run: node tests/check.mjs
+      - run: python3 tests/safe-update.py

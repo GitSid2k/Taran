@@ -42,7 +42,7 @@ function files(dir) {
 }
 
 test('all source files use LF; package JSON and LuCI scripts parse', () => {
-	for (const path of [...files('packages'), ...files('tests')]) {
+	for (const path of [...files('packages'), ...files('tests'), ...files('tools/router')]) {
 		const source = read(path);
 		assert.ok(!source.includes('\r'), `${path}: CRLF`);
 		assert.ok(!source.startsWith('\uFEFF'), `${path}: BOM`);
@@ -52,7 +52,7 @@ test('all source files use LF; package JSON and LuCI scripts parse', () => {
 });
 
 test('shell syntax, including init and rpcd entry points', () => {
-	const scripts = [...files('packages'), ...files('tests')].filter(path => read(path).startsWith('#!') && !path.endsWith('.py'));
+	const scripts = [...files('packages'), ...files('tests'), ...files('tools/router')].filter(path => read(path).startsWith('#!') && !path.endsWith('.py'));
 	shell(scripts.map(path => `bash -n ${quote(path)} || exit 1`).join('\n'));
 });
 
