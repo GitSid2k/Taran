@@ -3,6 +3,6 @@
   "id": "sing-box",
   "protocols": ["vless", "hysteria2"],
   "binaries": ["sing-box"],
-  "implemented": false,
-  "scope": "VLESS TCP REALITY Vision and Hysteria2; runtime pending"
+  "implemented": true,
+  "scope": "VLESS TLS/REALITY TCP/Vision/WS; Hysteria2 with optional Salamander; LAN TUN and DNS"
 }

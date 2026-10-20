@@ -1,158 +1,59 @@
 #!/bin/sh
-# Sourced after OpenWrt functions.sh and jshn.sh. Never source user configuration.
-
+# Diagnostics never return credentials, endpoints or raw backend logs.
 taran_header() {
+	local available=0
+	taran_backend_supported && available=1
 	json_init
 	json_add_int schema_version 1
-	json_add_string version "0.1.0"
-	json_add_string stage "scaffold"
-	json_add_boolean runtime_available 0
+	json_add_string version "0.2.0"
+	json_add_string stage "lan-tun"
+	json_add_boolean runtime_available "$available"
 }
 
-taran_count_node() {
-	TARAN_NODE_COUNT=$((TARAN_NODE_COUNT + 1))
-}
-
+taran_count_node() { TARAN_NODE_COUNT=$((TARAN_NODE_COUNT + 1)); }
 taran_status() {
-	local loaded=0 requested=0 enabled
+	local loaded=0 requested=0 enabled ready=0 protected=0 pid error='' state=stopped lan
 	TARAN_NODE_COUNT=0
 	if config_load taran >/dev/null 2>&1; then
 		loaded=1
-		config_get enabled global enabled
-		[ "$enabled" = "1" ] && requested=1
+		config_get enabled global enabled 0
+		[ "$enabled" != 1 ] || requested=1
 		config_foreach taran_count_node node
+	fi
+	if [ -f "$TARAN_RUN/worker.pid" ]; then
+		pid="$(cat "$TARAN_RUN/worker.pid")"
+		case "$pid" in ''|*[!0-9]*) ;; *)
+			if kill -0 "$pid" 2>/dev/null && [ -f "$TARAN_RUN/ready" ] && [ -d /sys/class/net/taran0 ]; then ready=1; fi ;;
+		esac
+	fi
+	if [ -f "$TARAN_RUN/owned" ] && nft list table inet taran >/dev/null 2>&1; then protected=1; fi
+	if [ "$ready" = 1 ]; then
+		lan="$(cat "$TARAN_RUN/lan")"
+		if [ "$protected" != 1 ] || ! ip -4 route show table 20260 | grep -Fq 'default dev taran0' ||
+			! ip -4 rule show | grep -Fq "iif $lan lookup 20260"; then
+			ready=0; error=runtime_state_lost
+		fi
+	fi
+	if [ -f "$TARAN_RUN/error" ]; then
+		error="$(head -n 1 "$TARAN_RUN/error")"
+		case "$error" in *[!a-z_]*|'') error=runtime_failed ;; esac
+	fi
+	if [ "$requested" = 1 ]; then
+		state=starting
+		[ -z "$error" ] || state=error
+		[ "$ready" = 0 ] || state=ready
 	fi
 	taran_header
 	json_add_boolean config_loaded "$loaded"
 	json_add_boolean enabled_requested "$requested"
-	json_add_boolean traffic_active 0
+	json_add_boolean runtime_ready "$ready"
+	json_add_boolean lan_guard_installed "$protected"
+	json_add_boolean connectivity_verified 0
+	json_add_string state "$state"
+	json_add_string error_code "$error"
 	json_add_int node_count "$TARAN_NODE_COUNT"
-	json_add_string message "Scaffold only. Tunnels, DNS and routing are not implemented."
+	json_add_string message "Ready means process, TUN and routes started. Verify Internet and DNS from a LAN client."
 	json_dump
-}
-
-# Only field names and fixed messages are returned, never option values.
-taran_error() {
-	TARAN_ERROR_COUNT=$((TARAN_ERROR_COUNT + 1))
-	json_add_object ""
-	json_add_string field "$1"
-	json_add_string code "$2"
-	json_add_string message "$3"
-	json_close_object
-}
-
-taran_port_valid() {
-	case "$1" in
-		''|*[!0-9]*) return 1 ;;
-	esac
-	[ "${#1}" -le 5 ] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
-}
-
-taran_validate_section() {
-	local section="$1" type protocol enabled server port
-	config_get type "$section" TYPE
-	case "$type" in
-		taran)
-			[ "$section" = "global" ] ||
-				taran_error "$section" unexpected_section "Only the named global section is supported."
-			return
-			;;
-		node) ;;
-		*)
-			taran_error "$section" unsupported_section "Unsupported section type."
-			return
-			;;
-	esac
-
-	config_get protocol "$section" protocol
-	case "$protocol" in
-		vless|hysteria2|amneziawg) ;;
-		*) taran_error "$section.protocol" invalid_protocol "Choose vless, hysteria2 or amneziawg." ;;
-	esac
-	config_get enabled "$section" enabled
-	case "$enabled" in
-		0|1) ;;
-		*) taran_error "$section.enabled" invalid_boolean "Expected 0 or 1." ;;
-	esac
-	config_get server "$section" server
-	config_get port "$section" server_port
-	if [ "$enabled" = "1" ] && [ -z "$server" ]; then
-		taran_error "$section.server" required "An enabled profile needs a server."
-	fi
-	# Basic metadata check, not a DNS lookup or full IP address validator.
-	case "$server" in
-		*[!a-zA-Z0-9.:-]*)
-			taran_error "$section.server" invalid_server "Use a hostname or an unbracketed IP address."
-			;;
-	esac
-	if [ "$enabled" = "1" ] || [ -n "$port" ]; then
-		taran_port_valid "$port" ||
-			taran_error "$section.server_port" invalid_port "Port must be an integer from 1 to 65535."
-	fi
-}
-
-taran_validate() {
-	local type schema enabled active mode failure ipv6 active_type active_enabled valid=1
-	TARAN_ERROR_COUNT=0
-	taran_header
-	json_add_array errors
-	if ! config_load taran >/dev/null 2>&1; then
-		taran_error global config_unavailable "Unable to read the Taran UCI configuration."
-	else
-		config_get type global TYPE
-		[ "$type" = "taran" ] ||
-			taran_error global missing_global "A named global section of type taran is required."
-		config_get schema global schema_version
-		[ "$schema" = "1" ] ||
-			taran_error global.schema_version unsupported_schema "Expected schema version 1."
-		config_get enabled global enabled
-		case "$enabled" in
-			0) ;;
-			1) taran_error global.enabled runtime_unavailable "The scaffold cannot start tunnels. Keep Taran disabled." ;;
-			*) taran_error global.enabled invalid_boolean "Expected 0 or 1." ;;
-		esac
-		config_get mode global routing_mode
-		case "$mode" in
-			global|rules) ;;
-			*) taran_error global.routing_mode invalid_mode "Choose global or rules." ;;
-		esac
-		config_get failure global failure_policy
-		case "$failure" in
-			block|direct) ;;
-			*) taran_error global.failure_policy invalid_policy "Choose block or direct." ;;
-		esac
-		config_get ipv6 global ipv6_policy
-		case "$ipv6" in
-			block|tunnel) ;;
-			*) taran_error global.ipv6_policy invalid_policy "Choose block or tunnel." ;;
-		esac
-		config_foreach taran_validate_section
-		config_get active global active_node
-		case "$active" in
-			'') ;;
-			*[!a-zA-Z0-9_]*)
-				taran_error global.active_node invalid_reference "Expected a UCI profile identifier."
-				;;
-			*)
-				config_get active_type "$active" TYPE
-				config_get active_enabled "$active" enabled
-				if [ "$active_type" != "node" ]; then
-					taran_error global.active_node missing_node "The selected profile does not exist."
-				elif [ "$active_enabled" != "1" ]; then
-					taran_error global.active_node disabled_node "The selected profile must be enabled."
-				fi
-				;;
-		esac
-	fi
-	json_close_array
-	[ "$TARAN_ERROR_COUNT" -eq 0 ] || valid=0
-	json_add_boolean valid "$valid"
-	json_add_array warnings
-	json_add_string "" "Only common profile fields are checked. Protocol credentials and runtime are not implemented."
-	json_add_string "" "Routing, DNS, IPv6 and failure policies are stored but not enforced."
-	json_close_array
-	json_dump
-	[ "$valid" -eq 1 ]
 }
 
 taran_package_version() {

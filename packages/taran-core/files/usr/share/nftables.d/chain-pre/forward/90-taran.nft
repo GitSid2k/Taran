@@ -1,0 +1,3 @@
+# taran0 is reserved for Taran. The inet taran guard restricts the LAN device.
+oifname "taran0" accept comment "taran-tun-out"
+iifname "taran0" ct state established,related accept comment "taran-tun-return"

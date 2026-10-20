@@ -5,9 +5,9 @@ export PATH
 umask 077
 
 case "${1:-}" in
-	status|doctor|validate) ;;
+	status|doctor|validate|start|stop|apply|prepare|teardown|firewall|bootguard) ;;
 	*)
-		echo "Usage: taran {status|doctor|validate}" >&2
+		echo "Usage: taran {status|doctor|validate|start|stop|apply}" >&2
 		exit 2
 		;;
 esac
@@ -16,9 +16,17 @@ esac
 . /lib/functions.sh
 . /usr/share/libubox/jshn.sh
 . /usr/lib/taran/core.sh
+. /usr/lib/taran/validation.sh
+. /usr/lib/taran/sing-box.sh
+. /usr/lib/taran/runtime.sh
 
 case "$1" in
 	status) taran_status ;;
 	doctor) taran_doctor ;;
 	validate) taran_validate ;;
+	start|stop|apply) taran_control "$1" ;;
+	prepare) taran_prepare ;;
+	teardown) taran_teardown ;;
+	firewall) taran_firewall ;;
+	bootguard) taran_bootguard ;;
 esac

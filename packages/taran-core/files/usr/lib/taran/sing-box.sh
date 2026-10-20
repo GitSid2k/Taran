@@ -1,0 +1,112 @@
+#!/bin/sh
+# Called only after validation. jshn performs all JSON escaping.
+taran_render() {
+	local node protocol value tls transport ipv6 dns bootstrap mtu
+	config_load taran || return 1
+	config_get node global active_node
+	[ -n "$node" ] || return 1
+	config_get protocol "$node" protocol
+	config_get ipv6 global ipv6_policy block
+	config_get dns global dns_server 9.9.9.9
+	config_get bootstrap global bootstrap_dns 1.1.1.1
+	config_get mtu global tun_mtu 1400
+	json_init
+	json_add_object log
+	json_add_boolean disabled 1
+	json_close_object
+	json_add_object dns
+	json_add_array servers
+	json_add_object ""
+	json_add_string type udp; json_add_string tag bootstrap; json_add_string server "$bootstrap"
+	json_close_object
+	json_add_object ""
+	json_add_string type udp; json_add_string tag tunnel-dns; json_add_string server "$dns"; json_add_string detour proxy
+	json_close_object
+	json_close_array
+	json_add_string final tunnel-dns
+	[ "$ipv6" != block ] || json_add_string strategy ipv4_only
+	json_close_object
+	json_add_array inbounds
+	json_add_object ""
+	json_add_string type tun; json_add_string tag lan-tun; json_add_string interface_name taran0
+	json_add_array address
+	json_add_string "" 172.31.255.1/30
+	[ "$ipv6" != tunnel ] || json_add_string "" fd76:7461:7261::1/126
+	json_close_array
+	json_add_int mtu "$(( $(printf '%s' "$mtu" | sed 's/^0*//') ))"
+	json_add_boolean auto_route 0
+	json_add_string stack gvisor
+	json_close_object
+	json_add_object ""
+	json_add_string type direct; json_add_string tag lan-dns; json_add_string listen "::"; json_add_int listen_port 1053
+	json_close_object
+	json_add_object ""
+	json_add_string type mixed; json_add_string tag diagnostic-proxy; json_add_string listen 127.0.0.1; json_add_int listen_port 10808
+	json_close_object
+	json_close_array
+	json_add_array outbounds
+	json_add_object ""
+	json_add_string type "$protocol"; json_add_string tag proxy
+	config_get value "$node" server; json_add_string server "$value"
+	config_get value "$node" server_port
+	# Strip leading zeroes before passing an integer to jshn.
+	json_add_int server_port "$(printf '%s' "$value" | sed 's/^0*//')"
+	if [ "$protocol" = vless ]; then
+		config_get value "$node" uuid; json_add_string uuid "$value"
+		config_get value "$node" flow; [ -z "$value" ] || json_add_string flow "$value"
+		config_get transport "$node" transport tcp
+	else
+		config_get value "$node" password; json_add_string password "$value"
+		for tls in up_mbps down_mbps; do
+			config_get value "$node" "$tls"; [ -z "$value" ] || json_add_int "$tls" "$(printf '%s' "$value" | sed 's/^0*//')"
+		done
+		config_get value "$node" obfs_password
+		if [ -n "$value" ]; then
+			json_add_object obfs; json_add_string type salamander; json_add_string password "$value"; json_close_object
+		fi
+	fi
+	json_add_object tls
+	json_add_boolean enabled 1
+	config_get value "$node" tls_server_name; json_add_string server_name "$value"
+	config_get value "$node" tls_insecure 0; json_add_boolean insecure "$value"
+	if [ "$protocol" = vless ]; then
+		config_get value "$node" tls_fingerprint chrome
+		if [ -n "$value" ]; then
+			json_add_object utls; json_add_boolean enabled 1; json_add_string fingerprint "$value"; json_close_object
+		fi
+		config_get tls "$node" tls_mode tls
+		if [ "$tls" = reality ]; then
+			json_add_object reality; json_add_boolean enabled 1
+			config_get value "$node" reality_public_key; json_add_string public_key "$value"
+			config_get value "$node" reality_short_id; json_add_string short_id "$value"
+			json_close_object
+		fi
+	fi
+	json_close_object
+	if [ "$protocol" = vless ]; then
+		config_get transport "$node" transport tcp
+		if [ "$transport" != tcp ]; then
+			json_add_object transport; json_add_string type "$transport"
+			if [ "$transport" = ws ]; then
+				config_get value "$node" ws_path /; json_add_string path "$value"
+				config_get value "$node" ws_host
+				if [ -n "$value" ]; then json_add_object headers; json_add_string Host "$value"; json_close_object; fi
+			fi
+			json_close_object
+		fi
+	fi
+	json_close_object
+	json_close_array
+	json_add_object route
+	json_add_string final proxy
+	json_add_string default_domain_resolver bootstrap
+	json_add_array rules
+	json_add_object ""
+	json_add_array inbound; json_add_string "" lan-dns; json_close_array
+	json_add_string action hijack-dns; json_close_object
+	json_add_object ""
+	json_add_int port 53; json_add_string action hijack-dns; json_close_object
+	json_close_array
+	json_close_object
+	json_dump
+}

@@ -1,0 +1,2 @@
+# The earlier inet taran input guard restricts DNS to LAN and loopback.
+meta l4proto { tcp, udp } th dport 1053 accept comment "taran-dns-in"

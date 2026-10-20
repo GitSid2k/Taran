@@ -82,7 +82,9 @@ done
 output="$work/results/$source_hash"
 mkdir -p "$output"
 for package in taran-core taran-awg luci-app-taran; do
-	mapfile -t matches < <(find "$sdk/bin/packages" -type f -name "${package}_*.ipk")
+	version="$(sed -n 's/^PKG_VERSION:=//p' "$snapshot/$package/Makefile")"
+	release="$(sed -n 's/^PKG_RELEASE:=//p' "$snapshot/$package/Makefile")"
+	mapfile -t matches < <(find "$sdk/bin/packages" -type f -name "${package}_${version}-r${release}_all.ipk")
 	if [ "${#matches[@]}" -ne 1 ]; then
 		echo "Expected exactly one output for $package, got ${#matches[@]}." >&2
 		exit 1

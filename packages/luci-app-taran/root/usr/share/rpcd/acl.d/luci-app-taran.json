@@ -1,6 +1,6 @@
 {
   "luci-app-taran": {
-    "description": "Read Taran diagnostics and edit only Taran settings",
+    "description": "Manage Taran profiles and its dedicated LAN tunnel",
     "read": {
       "ubus": {
         "taran": ["status", "doctor", "validate"]
@@ -8,6 +8,7 @@
       "uci": ["taran"]
     },
     "write": {
+      "ubus": { "taran": ["start", "stop", "apply"] },
       "uci": ["taran"]
     }
   }

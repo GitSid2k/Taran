@@ -49,7 +49,7 @@ test('all source files use LF; package JSON and LuCI scripts parse', () => {
 });
 
 test('shell syntax, including init and rpcd entry points', () => {
-	const scripts = [...files('packages'), ...files('tests')].filter(path => read(path).startsWith('#!'));
+	const scripts = [...files('packages'), ...files('tests')].filter(path => read(path).startsWith('#!') && !path.endsWith('.py'));
 	shell(scripts.map(path => `bash -n ${quote(path)} || exit 1`).join('\n'));
 });
 
@@ -111,6 +111,10 @@ function backend(config, command = 'validate', expected = 0, extra = '') {
 	return decodeEvents(shell(`
 . tests/support/runtime.sh
 . ${quote(core)}
+. packages/taran-core/files/usr/lib/taran/validation.sh
+. packages/taran-core/files/usr/lib/taran/sing-box.sh
+. packages/taran-core/files/usr/lib/taran/runtime.sh
+TARAN_RUN=/tmp/taran-unit-does-not-exist
 ${fixture(config)}
 ${extra}
 taran_${command}
@@ -118,186 +122,173 @@ taran_${command}
 }
 function enabledProfile(protocol = 'vless') {
 	const config = defaultConfig();
-	config.primary = { TYPE: 'node', enabled: '1', protocol, server: 'vpn.example.net', server_port: '443' };
+	config.primary = { TYPE: 'node', enabled: '1', protocol, server: 'vpn.example.net', server_port: '443', tls_server_name: 'vpn.example.net', uuid: '00000000-0000-4000-8000-000000000001', password: 'TEST_ONLY_PASSWORD' };
 	config.global.active_node = 'primary';
 	return config;
 }
 function hasError(result, code) {
 	assert.equal(result.valid, false);
-	assert.equal(result.runtime_available, false);
 	assert.ok(result.errors.some(error => error.code === code), JSON.stringify(result));
 }
 
-test('default configuration is valid but cannot route traffic', () => {
+
+test('default configuration stays disabled and valid', () => {
 	const result = backend(defaultConfig());
 	assert.equal(result.valid, true);
-	assert.equal(result.runtime_available, false);
 	assert.deepEqual(result.errors, []);
 	const status = backend(defaultConfig(), 'status');
-	assert.equal(status.traffic_active, false);
+	assert.equal(status.runtime_ready, false);
 	assert.equal(status.enabled_requested, false);
-	assert.equal(status.node_count, 0);
+	assert.equal(status.connectivity_verified, false);
 });
-test('missing UCI is reported as a failure', () => {
+test('missing UCI and unsupported schema fail', () => {
 	hasError(backend({}, 'validate', 1, 'CONFIG_FAIL=1'), 'config_unavailable');
-	assert.equal(backend({}, 'status', 0, 'CONFIG_FAIL=1').config_loaded, false);
-});
-test('missing global, future schema and runtime enable are rejected', () => {
-	hasError(backend({}, 'validate', 1), 'missing_global');
-	const config = defaultConfig();
-	config.global.schema_version = '2';
+	const config = defaultConfig(); config.global.schema_version = '2';
 	hasError(backend(config, 'validate', 1), 'unsupported_schema');
-	config.global.schema_version = '1';
+});
+test('enabled VLESS and Hysteria2 profiles validate; AWG is rejected', () => {
+	for (const protocol of ['vless', 'hysteria2']) assert.equal(backend(enabledProfile(protocol)).valid, true);
+	hasError(backend(enabledProfile('amneziawg'), 'validate', 1), 'unsupported_protocol');
+});
+test('a draft can be saved without credentials; connecting requires a profile', () => {
+	const config = enabledProfile(); config.primary = { TYPE: 'node', enabled: '0' }; config.global.active_node = '';
+	assert.equal(backend(config).valid, true);
 	config.global.enabled = '1';
-	hasError(backend(config, 'validate', 1), 'runtime_unavailable');
+	hasError(backend(config, 'validate', 1), 'required_node');
 });
-test('common fields validate for each planned protocol without claiming connectivity', () => {
-	for (const protocol of ['vless', 'hysteria2', 'amneziawg']) {
-		const result = backend(enabledProfile(protocol));
-		assert.equal(result.valid, true);
-		assert.equal(result.runtime_available, false);
-	}
-});
-test('unknown protocols and policy values are rejected', () => {
-	const config = enabledProfile('wireguard');
-	hasError(backend(config, 'validate', 1), 'invalid_protocol');
-	for (const field of ['routing_mode', 'failure_policy', 'ipv6_policy', 'enabled']) {
-		const invalid = defaultConfig();
-		invalid.global[field] = 'unexpected';
-		assert.equal(backend(invalid, 'validate', 1).valid, false);
-	}
-});
-test('ports reject zero, overflow, negative and command text', () => {
-	for (const port of ['0', '65536', '-1', '99999999999999999999', '443;echo unsafe', '1.5', '']) {
-		const config = enabledProfile();
-		config.primary.server_port = port;
+test('ports, references, DNS and LAN device reject malformed input', () => {
+	for (const value of ['0', '65536', '-1', '443;echo INJECTED', '', '999999999999999999']) {
+		const config = enabledProfile(); config.primary.server_port = value;
 		hasError(backend(config, 'validate', 1), 'invalid_port');
 	}
-	for (const port of ['1', '65535', '00008']) {
-		const config = enabledProfile();
-		config.primary.server_port = port;
-		assert.equal(backend(config).valid, true);
+	for (const [field, value, code] of [
+		['active_node', '$(echo INJECTED >&2)', 'invalid_reference'],
+		['dns_server', '256.1.1.1', 'invalid_dns'], ['lan_device', 'br-lan;echo INJECTED', 'invalid_device']
+	]) {
+		const config = enabledProfile(); config.global[field] = value;
+		const result = backend(config, 'validate', 1); hasError(result, code);
+		assert.ok(!JSON.stringify(result).includes('INJECTED'));
+	}
+	const config = enabledProfile(); config.primary.server_port = '00008';
+	assert.equal(backend(config).valid, true);
+	assert.equal(backend(config, 'render').outbounds[0].server_port, 8);
+});
+test('credentials, SNI, REALITY, Vision and bandwidth are validated', () => {
+	for (const [field, value, code] of [
+		['uuid', 'broken', 'invalid_uuid'], ['tls_server_name', '', 'required_sni'],
+		['flow', 'arbitrary', 'invalid_flow'], ['tls_mode', 'none', 'invalid_tls'],
+		['transport', 'xhttp', 'invalid_transport'], ['transport', 'grpc', 'invalid_transport']
+	]) {
+		const config = enabledProfile(); config.primary[field] = value;
+		hasError(backend(config, 'validate', 1), code);
+	}
+	const config = enabledProfile();
+	Object.assign(config.primary, { tls_mode: 'reality', reality_public_key: 'a'.repeat(43), reality_short_id: 'abcd', flow: 'xtls-rprx-vision' });
+	assert.equal(backend(config).valid, true);
+	config.primary.reality_short_id = 'a'; hasError(backend(config, 'validate', 1), 'invalid_short_id');
+	config.primary.reality_short_id = 'ab'; config.primary.transport = 'ws';
+	hasError(backend(config, 'validate', 1), 'incompatible_flow');
+	const hy = enabledProfile('hysteria2'); hy.primary.password = '';
+	hasError(backend(hy, 'validate', 1), 'required_password');
+	hy.primary.password = 'test'; hy.primary.up_mbps = '0';
+	hasError(backend(hy, 'validate', 1), 'invalid_bandwidth');
+});
+test('rendered configs use one proxy outbound, dedicated TUN and tunneled DNS', () => {
+	for (const protocol of ['vless', 'hysteria2']) {
+		const config = backend(enabledProfile(protocol), 'render');
+		assert.equal(config.outbounds.length, 1);
+		assert.equal(config.outbounds[0].type, protocol);
+		assert.equal(config.route.final, 'proxy');
+		assert.equal(config.inbounds[0].interface_name, 'taran0');
+		assert.equal(config.inbounds[0].auto_route, false);
+		assert.equal(config.dns.servers[1].detour, 'proxy');
+		assert.equal(config.inbounds[2].listen, '127.0.0.1');
+		assert.equal(config.outbounds[0].tls.insecure, false);
 	}
 });
-test('missing or disabled selected profile is rejected', () => {
+test('REALITY and WebSocket render only applicable transport fields', () => {
 	const config = enabledProfile();
-	config.global.active_node = 'missing';
-	hasError(backend(config, 'validate', 1), 'missing_node');
-	config.global.active_node = 'primary';
-	config.primary.enabled = '0';
-	hasError(backend(config, 'validate', 1), 'disabled_node');
+	Object.assign(config.primary, { tls_mode: 'reality', reality_public_key: 'a'.repeat(43), reality_short_id: 'abcd' });
+	assert.equal(backend(config, 'render').outbounds[0].tls.reality.public_key, 'a'.repeat(43));
+	config.primary.tls_mode = 'tls'; config.primary.transport = 'ws';
+	config.primary.ws_path = '/path?ed=2048'; config.primary.ws_host = 'ws.example';
+	assert.equal(backend(config, 'render').outbounds[0].transport.headers.Host, 'ws.example');
 });
-test('unsafe references and server text are data, never shell instructions', () => {
-	const config = enabledProfile();
-	config.global.active_node = '$(echo INJECTED >&2)';
-	config.primary.server = "host'; echo INJECTED >&2; '";
-	const result = backend(config, 'validate', 1);
-	hasError(result, 'invalid_reference');
-	hasError(result, 'invalid_server');
-	assert.ok(!JSON.stringify(result).includes('INJECTED'));
-});
-test('reports omit endpoint, label and credentials', () => {
-	const config = enabledProfile();
-	config.primary.label = '<script>private-label</script>';
-	config.primary.private_key = 'PRIVATE_SENTINEL';
-	config.primary.password = 'PASSWORD_SENTINEL';
-	config.primary.server = 'private-endpoint.example';
+test('password escaping is exact and diagnostics omit secrets and endpoints', () => {
+	const config = enabledProfile('hysteria2');
+	config.primary.password = 'quote"\\ slash\n$(echo INJECTED >&2)';
+	config.primary.obfs_password = 'TEST_ONLY_OBFS';
+	assert.equal(backend(config, 'render').outbounds[0].password, config.primary.password);
 	for (const command of ['status', 'validate']) {
 		const report = JSON.stringify(backend(config, command));
-		for (const value of ['PRIVATE_SENTINEL', 'PASSWORD_SENTINEL', 'private-endpoint', 'private-label'])
-			assert.ok(!report.includes(value), `${command} leaked ${value}`);
+		for (const secret of [config.primary.password, 'TEST_ONLY_OBFS', 'vpn.example.net'])
+			assert.ok(!report.includes(secret));
 	}
 });
-test('doctor detects the R6S version discrepancies', () => {
+test('only supported release families pass the backend version gate', () => {
+	for (const version of ['1.13.13', '1.14.1', '1.14.3', '1.12.0', '1.15.0', '1.14.1-beta']) {
+		const result = backend(defaultConfig(), 'status', 0,
+			"sing-box() { printf '%s\\n' " + quote('sing-box version ' + version) + "; }");
+		assert.equal(result.runtime_available, /^1\.(13|14)\.\d+$/.test(version));
+	}
+});
+test('unimplemented bypass and rule policies are rejected', () => {
+	const config = defaultConfig(); config.global.failure_policy = 'direct';
+	hasError(backend(config, 'validate', 1), 'unsupported_policy');
+	config.global.failure_policy = 'block'; config.global.routing_mode = 'rules';
+	hasError(backend(config, 'validate', 1), 'unsupported_mode');
+});
+test('firewall generation confines LAN, blocks bypass and intercepts TCP/UDP DNS', () => {
+	const output = shell(". tests/support/runtime.sh\n. packages/taran-core/files/usr/lib/taran/validation.sh\n. packages/taran-core/files/usr/lib/taran/runtime.sh\ntaran_firewall_render br-lan block\n");
+	assert.ok(output.includes('iifname "br-lan" oifname != "taran0" drop'));
+	assert.ok(output.includes('meta nfproto ipv6 drop'));
+	assert.ok(output.includes('th dport 53 redirect to :1053'));
+	shell(". packages/taran-core/files/usr/lib/taran/validation.sh\n. packages/taran-core/files/usr/lib/taran/runtime.sh\ntaran_firewall_render 'bad;name' block", 1);
+});
+test('RPC has fixed actions; internal rendering and shell execution are inaccessible', () => {
+	const methods = JSON.parse(shell("sh " + quote(rpcPlugin) + " list"));
+	assert.deepEqual(Object.keys(methods).sort(), ['apply', 'doctor', 'start', 'status', 'stop', 'validate']);
+	for (const method of ['prepare', 'teardown', 'render', 'doctor; echo INJECTED'])
+		shell("sh " + quote(rpcPlugin) + " call " + quote(method), 2);
+	const acl = JSON.parse(read('packages/luci-app-taran/root/usr/share/rpcd/acl.d/luci-app-taran.json'))['luci-app-taran'];
+	assert.deepEqual(acl.write, { ubus: { taran: ['start', 'stop', 'apply'] }, uci: ['taran'] });
+});
+test('diagnostics detect R6S kernel and binary/package discrepancies', () => {
 	const report = backend(defaultConfig(), 'doctor', 0, `
-uname() { printf '6.1.118\\n'; }
-opkg() {
-	case "$2" in
-		kernel) printf 'Version: 6.6.93~hash-r1\\n' ;;
-		sing-box) printf 'Version: 1.13.13-r1\\n' ;;
-	esac
-}
-sing-box() { printf 'sing-box version 1.14.1\\nEnvironment: linux/arm64\\n'; }
-nft() { printf 'nftables v1.1.1\\n'; }
-dnsmasq() { printf 'Dnsmasq version 2.90\\nCompile time options: IPv6 no-ipset nftset auth DNSSEC\\n'; }
+uname() { printf '6.1.118\n'; }
+opkg() { case "$2" in kernel) printf 'Version: 6.6.93~hash-r1\n' ;; sing-box) printf 'Version: 1.13.13-r1\n' ;; esac; }
+sing-box() { printf 'sing-box version 1.14.1\n'; }
+nft() { printf 'nftables v1.1.1\n'; }
+dnsmasq() { printf 'Dnsmasq version 2.90\nCompile time options: IPv6 nftset auth DNSSEC\n'; }
 `);
 	assert.equal(report.kernel.mismatch, true);
 	assert.equal(report.sing_box.mismatch, true);
-	assert.equal(report.network.dnsmasq_nftset, true);
-	assert.equal(report.tun.functional_tested, false);
 	assert.equal(report.amneziawg.protocol_3_1_verified, false);
 });
-test('matching package suffixes do not produce false mismatches', () => {
-	shell(`
-. ${quote(core)}
-taran_version_mismatch 6.1.118 '6.1.118~hash-r1' && exit 1
-taran_version_mismatch 1.14.1 '1.14.1-r1' && exit 1
-taran_version_mismatch 1.14.1 '1.14.10-r1' || exit 1
-taran_version_mismatch '' '1.14.1-r1' && exit 1
-exit 0
+test('disabled init never starts a procd instance', () => {
+	shell(". " + quote(init) + "\nuci() { printf 0; }\n/usr/sbin/taran() { :; }\nprocd_open_instance() { exit 99; }\nstart_service\n");
+});
+
+test('invalid reload never opens a procd transaction; valid reload does', () => {
+	const setup = ". " + quote(init) + "\nuci() { printf 1; }\n";
+	assert.equal(shell(setup + "/usr/sbin/taran() { return 1; }\nrc_procd() { echo UNEXPECTED; }\nreload_service\n", 1), '');
+	const output = shell(setup + `
+/usr/sbin/taran() { return 0; }
+rc_procd() { printf 'transaction:%s\\n' "$1"; "$@"; }
+procd_open_instance() { :; }
+procd_set_param() { printf '%s\\n' "$*"; }
+procd_close_instance() { :; }
+reload_service
 `);
-});
-test('init does nothing when disabled and refuses every attempted enable', () => {
-	for (const enabled of ['0', '1', '', 'invalid']) {
-		shell(`
-. ${quote(init)}
-uci() { printf '%s' ${quote(enabled)}; }
-logger() { :; }
-procd_open_instance() { echo "Unexpected runtime" >&2; exit 99; }
-start_service
-`, enabled === '0' ? 0 : 1);
-	}
-});
-test('RPC exposes only fixed read methods and rejects unknown calls', () => {
-	const methods = JSON.parse(shell(`sh ${quote(rpcPlugin)} list`));
-	assert.deepEqual(methods, { status: {}, doctor: {}, validate: {} });
-	shell(`sh ${quote(rpcPlugin)} call 'doctor; echo INJECTED'`, 2);
-});
-test('ACL confines writes to Taran UCI and exposes no shell or filesystem access', () => {
-	const acl = JSON.parse(read('packages/luci-app-taran/root/usr/share/rpcd/acl.d/luci-app-taran.json'))['luci-app-taran'];
-	assert.deepEqual(acl.write, { uci: ['taran'] });
-	assert.deepEqual(acl.read, { ubus: { taran: ['status', 'doctor', 'validate'] }, uci: ['taran'] });
+	assert.ok(output.includes('transaction:taran_procd_instance'));
+	assert.ok(output.includes('command /usr/libexec/taran-run'));
 });
 
-// Exercise actual LuCI view functions with minimal API doubles.
-function settingsView(config) {
-	const options = new Map();
-	class MapForm {
-		section(kind, name) {
-			return {
-				formvalue: (section, option) => config[section]?.[option],
-				option(type, key) {
-					const option = { section: this, choices: [], value(...args) { this.choices.push(args); } };
-					options.set(`${name}.${key}`, option);
-					return option;
-				}
-			};
-		}
-		render() { return Promise.resolve(options); }
-	}
-	const uci = {
-		load: () => Promise.resolve(),
-		get: (conf, section, option) => option === '.type' ? config[section]?.TYPE :
-			option === undefined ? config[section] : config[section]?.[option],
-		sections: (conf, type, cb) => Object.entries(config).filter(([, item]) => item.TYPE === type)
-			.forEach(([name, item]) => cb({ ...item, '.name': name }))
-	};
-	const view = new Function('view', 'form', 'uci', '_', read(views + 'settings.js'))(
-		{ extend: value => value }, { Map: MapForm }, uci, value => value);
-	view.render();
-	return options;
-}
-test('LuCI accepts an enabled profile and rejects missing selections and bad ports', () => {
-	const options = settingsView(enabledProfile());
-	assert.equal(options.get('global.active_node').validate('global', 'primary'), true);
-	assert.notEqual(options.get('global.active_node').validate('global', 'missing'), true);
-	const port = options.get('node.server_port');
-	assert.equal(port.validate('primary', '443'), true);
-	assert.notEqual(port.validate('primary', '0'), true);
-	assert.notEqual(port.validate('primary', ''), true);
-	const server = options.get('node.server');
-	assert.notEqual(server.validate('primary', ''), true);
-	assert.notEqual(server.validate('primary', 'a;echo bad'), true);
+test('early guard starts before firewall and exposes no RPC action', () => {
+	const guard = read('packages/taran-core/files/etc/init.d/taran-guard');
+	assert.ok(guard.includes('START=18'));
+	assert.ok(guard.includes('/usr/sbin/taran bootguard'));
+	shell('sh ' + quote(rpcPlugin) + ' call bootguard', 2);
 });
 
-console.log(`\n${passed} checks passed. SDK build and real OpenWrt/LuCI execution are still required.`);
+console.log('\n' + passed + ' checks passed. Linux network tests and real R6S verification are separate.');

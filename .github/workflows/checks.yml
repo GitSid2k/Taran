@@ -1,4 +1,4 @@
-name: Scaffold checks
+name: Taran checks
 
 on:
   push:

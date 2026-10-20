@@ -10,13 +10,20 @@ import tarfile
 
 EXPECTED = {
     "taran-core": {
-        "depends": {"libc", "uci", "jshn", "rpcd"},
+        "depends": {"libc", "uci", "jshn", "rpcd", "firewall4", "ip-full", "ca-bundle"},
         "files": {
             "etc/config/taran": 0o600,
             "etc/init.d/taran": 0o755,
+            "etc/init.d/taran-guard": 0o755,
             "usr/sbin/taran": 0o755,
             "usr/libexec/rpcd/taran": 0o755,
             "usr/lib/taran/core.sh": 0o644,
+            "usr/lib/taran/validation.sh": 0o644,
+            "usr/lib/taran/sing-box.sh": 0o644,
+            "usr/lib/taran/runtime.sh": 0o644,
+            "usr/libexec/taran-run": 0o755,
+            "usr/share/nftables.d/chain-pre/forward/90-taran.nft": 0o644,
+            "usr/share/nftables.d/chain-pre/input/90-taran.nft": 0o644,
             "usr/lib/taran/adapters/sing-box.json": 0o644,
         },
     },
@@ -72,7 +79,7 @@ def verify(package):
         assert name in EXPECTED, f"Unexpected package: {name}"
         expected = EXPECTED[name]
         assert metadata["Architecture"] == "all", metadata
-        assert metadata["Version"] == "0.1.0-r1", metadata
+        assert metadata["Version"] == "0.2.0-r1", metadata
         dependencies = {re.split(r"\s|\(", item.strip(), 1)[0]
                         for item in metadata.get("Depends", "").split(",") if item.strip()}
         assert dependencies <= expected["depends"], (name, dependencies)
@@ -112,7 +119,7 @@ def verify(package):
             assert "option enabled '0'" in config
         if name == "luci-app-taran":
             acl = json.load(data.extractfile(entries["usr/share/rpcd/acl.d/luci-app-taran.json"]))
-            assert acl["luci-app-taran"]["write"] == {"uci": ["taran"]}
+            assert acl["luci-app-taran"]["write"] == {"uci": ["taran"], "ubus": {"taran": ["start", "stop", "apply"]}}
     return {
         "file": package.name, "sha256": hashlib.sha256(package.read_bytes()).hexdigest(),
         "control": metadata, "payload": payload, "installation_scripts": scripts,

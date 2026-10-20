@@ -2,16 +2,16 @@
 
 case "${1:-}" in
 	list)
-		printf '%s\n' '{"status":{},"doctor":{},"validate":{}}'
+		printf '%s\n' '{"status":{},"doctor":{},"validate":{},"start":{},"stop":{},"apply":{}}'
 		;;
 	call)
 		case "${2:-}" in
 			status|doctor)
 				exec /usr/sbin/taran "$2"
 				;;
-			validate)
+			validate|start|stop|apply)
 				# A validation failure is data, not an RPC transport error.
-				/usr/sbin/taran validate
+				/usr/sbin/taran "$2"
 				result=$?
 				[ "$result" -le 1 ] && exit 0
 				exit "$result"
