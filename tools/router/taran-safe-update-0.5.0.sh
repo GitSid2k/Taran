@@ -132,6 +132,10 @@ network_cleanup() {
 			nft delete rule inet fw4 "$chain" handle "$handle" 2>/dev/null || :
 		done
 	done
+	# Recovery must not depend solely on the core CLI/init remaining usable.
+	if [ -x /usr/libexec/taran-amneziawg-go ]; then
+		timeout -k 5 50 /usr/libexec/taran-amneziawg-go cleanup || return 1
+	fi
 }
 
 disable_taran() {
@@ -167,7 +171,7 @@ recover() {
 	uci -q revert taran || :
 	disable_taran || return 1
 	timeout -k 5 30 /usr/sbin/taran stop >> "$STATE/update.log" 2>&1 9>&- || :
-	network_cleanup >> "$STATE/update.log" 2>&1 9>&-
+	network_cleanup >> "$STATE/update.log" 2>&1 9>&- || return 1
 	cp "$STATE/passwall2.uci" /etc/config/passwall2 || return 1
 	chmod 600 /etc/config/passwall2
 	uci -q revert passwall2 || :

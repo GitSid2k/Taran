@@ -94,7 +94,9 @@ elif name=='taran':
         ready=data['global'].get('enabled')=='1' and mode!='runtime-failure' and not (root/'lose-runtime').exists()
         print(json.dumps({'runtime_ready':ready,'enabled_requested':data['global'].get('enabled')=='1'}))
     elif action=='start': data['global']['enabled']='1'; save('taran',data)
-    elif action=='stop': data['global']['enabled']='0'; save('taran',data)
+    elif action=='stop':
+        if mode=='core-stop-failure': sys.exit(1)
+        data['global']['enabled']='0'; save('taran',data)
     elif action=='prepare' and mode=='prepare-failure': sys.exit(1)
     elif action=='validate' and mode=='validation-failure': sys.exit(1)
 elif name=='passwall2':
@@ -106,6 +108,7 @@ elif name=='passwall2':
         if mode=='restart-once' and not (root/'retried').exists():
             (root/'retried').touch(); sys.exit(1)
 elif name=='rpcd': event('rpcd reload')
+elif name=='taran-amneziawg-go': event('awg cleanup')
 elif name=='ip':
     event('ip '+' '.join(args))
     if 'del' in args: sys.exit(2)
@@ -121,7 +124,7 @@ class Updater(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='taran-update-test-')
         self.root = Path(self.temporary.name)
-        for folder in ('root', 'var/lock', 'var/run', 'etc/config', 'etc/init.d', 'usr/sbin', 'bin', 'lib', 'packages'):
+        for folder in ('root', 'var/lock', 'var/run', 'etc/config', 'etc/init.d', 'usr/sbin', 'usr/libexec', 'bin', 'lib', 'packages'):
             (self.root/folder).mkdir(parents=True, exist_ok=True)
         self.config = {'global': {'.type':'taran', 'enabled':'1', 'autostart':'1', 'failure_policy':'block',
                                  'routing_mode':'global', 'active_node':'primary'},
@@ -133,6 +136,7 @@ class Updater(unittest.TestCase):
         for name in ('id','df','ubus','uci','opkg','jsonfilter','ip','nft','sing-box','sync'):
             self.executable('bin/'+name, DOUBLE)
         for name in ('taran',): self.executable('usr/sbin/'+name, DOUBLE)
+        if VERSION=='0.5.0': self.executable('usr/libexec/taran-amneziawg-go', DOUBLE)
         for name in ('passwall2','rpcd'): self.executable('etc/init.d/'+name, DOUBLE)
         self.executable('etc/rc.common', '#!/bin/sh\n. "$1"\ncase "$2" in enable|disable) exit 0 ;; *) "$2" ;; esac\n')
         (self.root/'lib/functions.sh').write_text('''
@@ -153,7 +157,7 @@ config_foreach() { :; }
             source = source.replace(pin, hashlib.sha256(content).hexdigest())
         source = source.replace('PATH=/usr/sbin:/usr/bin:/sbin:/bin', 'PATH='+str(self.root/'bin')+':/usr/bin:/bin')
         # Test-only relocation: production retains fixed router paths and pins.
-        for path in ('/root/', '/var/', '/etc/', '/usr/sbin/', '/lib/functions.sh'):
+        for path in ('/root/', '/var/', '/etc/', '/usr/sbin/', '/usr/libexec/', '/lib/functions.sh'):
             source = source.replace(path, str(self.root)+path)
         self.router_shell=['/bin/sh']
         if os.environ.get('TARAN_TEST_BUSYBOX'):
@@ -325,6 +329,14 @@ config_foreach() { :; }
     def test_runtime_loss_before_confirmation_recovers(self):
         self.start(); self.wait(lambda:self.value('phase')=='awaiting-lan-confirmation')
         (self.root/'lose-runtime').touch(); self.rolled_back()
+
+    @unittest.skipUnless(VERSION=='0.5.0', 'AWG was introduced in 0.5.0')
+    def test_core_stop_failure_still_cleans_awg_before_passwall(self):
+        self.start('core-stop-failure'); self.wait(lambda:self.value('phase')=='awaiting-lan-confirmation')
+        self.assertEqual(self.command('rollback').returncode,0)
+        self.rolled_back()
+        events=(self.root/'events').read_text()
+        self.assertLess(events.index('awg cleanup'),events.index('passwall2 restart'))
 
 
 if __name__=='__main__': unittest.main(verbosity=2)
