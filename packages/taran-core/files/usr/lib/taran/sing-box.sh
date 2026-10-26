@@ -51,9 +51,11 @@ taran_render_rule() {
 }
 
 taran_render_dns_node() {
-	local node="$1" enabled
+	local node="$1" enabled protocol
 	config_get enabled "$node" enabled 0
 	[ "$enabled" = 1 ] || return 0
+	config_get protocol "$node" protocol
+	if [ "$protocol" = amneziawg ]; then taran_awg_needed "$node" || return 0; fi
 	json_add_object ""
 	json_add_string type udp; json_add_string tag "dns-$(taran_node_tag "$node")"
 	json_add_string server "$dns"; json_add_string detour "$(taran_node_tag "$node")"
@@ -161,6 +163,7 @@ taran_render_node() {
 	config_get enabled "$node" enabled 0
 	[ "$enabled" = 1 ] || return 0
 	config_get protocol "$node" protocol
+	if [ "$protocol" = amneziawg ]; then taran_awg_render_node "$node"; return; fi
 	json_add_object ""
 	json_add_string type "$protocol"; json_add_string tag "$(taran_node_tag "$node")"
 	config_get value "$node" server; json_add_string server "$value"

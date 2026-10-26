@@ -7,6 +7,7 @@ The separate Linux integration test exercises the real SOCKS/TLS profile probe.
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -16,12 +17,15 @@ import time
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
-SOURCE = PROJECT / 'tools/router/taran-safe-update-0.4.0.sh'
-PINS = {
-    'taran-core': '464ab5cc23e68e41097cd5335b2667fd3f168516abadc42aeae999f4f4688bc3',
-    'taran-awg': 'c6b644b7639a052506d82eda1178dcf506628ddad6d90c471950a1bc166d8bbc',
-    'luci-app-taran': '1d312569c4d994f69f2805be9a31b62448566baaa54f12a30205fdb2496016ea',
-}
+VERSION = os.environ.get('TARAN_TEST_UPDATE_VERSION', '0.4.0')
+assert VERSION in ('0.4.0', '0.5.0')
+SOURCE = PROJECT / f'tools/router/taran-safe-update-{VERSION}.sh'
+PINS = {name: digest for digest, name in re.findall(r'^([a-f0-9]{64})  (taran-core|taran-awg|luci-app-taran)_', SOURCE.read_text(), re.M)}
+assert len(PINS) == 3
+
+def package_file(name):
+    arch = 'aarch64_generic' if VERSION == '0.5.0' and name == 'taran-awg' else 'all'
+    return f'{name}_{VERSION}-r1_{arch}.ipk'
 
 DOUBLE = r'''#!/usr/bin/python3
 import json, os, pathlib, sys, time
@@ -69,7 +73,7 @@ elif name == 'uci':
             data[section][field[0]]=value; save(package,data)
 elif name == 'opkg':
     if args[0]=='status':
-        version='0.5.0-r1' if mode=='downgrade' else ('0.4.0-r1' if (root/'installed').exists() else '0.3.0-r1')
+        version='0.6.0-r1' if mode=='downgrade' else (os.environ['TARAN_FIXTURE_VERSION']+'-r1' if (root/'installed').exists() else '0.3.0-r1')
         print('Package: '+args[1]+'\nVersion: '+version+'\nStatus: install user installed')
     elif args[0]=='compare-versions': sys.exit(0 if args[1]>args[3] else 1)
     elif args[0]=='--noaction':
@@ -145,7 +149,7 @@ config_foreach() { :; }
         source = SOURCE.read_text()
         for name, pin in PINS.items():
             content = ('fixture '+name).encode()
-            (self.root/'packages'/f'{name}_0.4.0-r1_all.ipk').write_bytes(content)
+            (self.root/'packages'/package_file(name)).write_bytes(content)
             source = source.replace(pin, hashlib.sha256(content).hexdigest())
         source = source.replace('PATH=/usr/sbin:/usr/bin:/sbin:/bin', 'PATH='+str(self.root/'bin')+':/usr/bin:/bin')
         # Test-only relocation: production retains fixed router paths and pins.
@@ -167,7 +171,7 @@ config_foreach() { :; }
 [ "$(id -u)" = 0 ]''')
         self.script = self.root/'updater.sh'
         self.script.write_text(source)
-        self.env = {**os.environ, 'TARAN_FIXTURE_ROOT':str(self.root), 'TARAN_FIXTURE_MODE':''}
+        self.env = {**os.environ, 'TARAN_FIXTURE_ROOT':str(self.root), 'TARAN_FIXTURE_MODE':'', 'TARAN_FIXTURE_VERSION':VERSION}
         self.state = None
 
     def executable(self, path, text):
@@ -180,7 +184,7 @@ config_foreach() { :; }
         self.env['TARAN_FIXTURE_MODE']=mode
         result=self.command(self.root/'packages',180)
         self.assertEqual(result.returncode,expect,(result.stdout,result.stderr))
-        pointer=self.root/'root/.taran-update-040-current'
+        pointer=self.root/('root/.taran-update-'+VERSION.replace('.', '')+'-current')
         if pointer.exists(): self.state=Path(pointer.read_text().strip())
         return result
 
@@ -231,7 +235,7 @@ config_foreach() { :; }
         self.rolled_back()
 
     def test_bad_hash_does_not_change_services_or_config(self):
-        (self.root/'packages/taran-core_0.4.0-r1_all.ipk').write_bytes(b'tampered')
+        (self.root/'packages'/package_file('taran-core')).write_bytes(b'tampered')
         self.start(expect=1)
         self.assertEqual(json.loads((self.root/'etc/config/taran').read_text()),self.config)
         self.assertFalse((self.root/'events').exists())

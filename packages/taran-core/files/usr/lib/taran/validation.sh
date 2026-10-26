@@ -78,7 +78,11 @@ taran_validate_node() {
 	# Draft profiles can be saved before their credentials are complete.
 	[ "$enabled" = 1 ] || return 0
 	config_get protocol "$section" protocol
-	case "$protocol" in vless|hysteria2) ;; *) taran_error "$section.protocol" unsupported_protocol "Enable a VLESS or Hysteria2 profile. AmneziaWG is not implemented."; return ;; esac
+	case "$protocol" in
+		amneziawg) taran_awg_validate_node "$section"; return ;;
+		vless|hysteria2) ;;
+		*) taran_error "$section.protocol" unsupported_protocol "Choose VLESS, Hysteria2 or AmneziaWG."; return ;;
+	esac
 	config_get server "$section" server
 	taran_host_valid "$server" || taran_error "$section.server" invalid_server "Use a hostname or an unbracketed IP address."
 	config_get port "$section" server_port

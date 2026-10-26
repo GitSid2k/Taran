@@ -13,6 +13,11 @@ return baseclass.extend({
 		var errors = {}, v = Object.assign({ tls_mode: 'tls', transport: 'tcp', tls_fingerprint: 'chrome', tls_insecure: '0' }, values);
 		if (!v.label || !v.label.trim()) errors.label = _('Укажите название профиля.');
 		if (v.enabled !== '1') return errors;
+		if (v.protocol === 'amneziawg') {
+			if (!/^taran-awg:[A-Za-z0-9+/]+={0,2}$/.test(v.awg_config || '') || (v.awg_config || '').length > 90000)
+				errors.awg_config = _('Импортируйте клиентскую конфигурацию AWG из .conf или vpn://.');
+			return errors;
+		}
 		if (!host(v.server)) errors.server = _('Укажите имя сервера или IP без квадратных скобок и номера порта.');
 		if (!uint(v.server_port || '', 1, 65535)) errors.server_port = _('Порт должен быть целым числом от 1 до 65535.');
 		if (!host(v.tls_server_name)) errors.tls_server_name = _('Укажите имя сервера TLS (SNI) из параметров подключения.');
@@ -35,7 +40,7 @@ return baseclass.extend({
 				if (v[key] && !uint(v[key], 1, 65535)) errors[key] = _('Укажите целое число от 1 до 65535 или оставьте поле пустым.');
 			});
 		}
-		else errors.protocol = _('Выберите VLESS или Hysteria2.');
+		else errors.protocol = _('Выберите VLESS, Hysteria2 или AmneziaWG.');
 		return errors;
 	},
 	device: function(value) {

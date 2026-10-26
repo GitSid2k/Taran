@@ -11,6 +11,12 @@ const vless = { label: 'Основной', enabled: '1', protocol: 'vless', serv
 	'tls_server_name': 'www.example.net', uuid: '00000000-0000-4000-8000-000000000001' };
 
 export function luciChecks(test) {
+	test('LuCI AWG profiles need imported configuration and can be selected by geo rules', () => {
+		const awg = { label: 'AWG', protocol: 'amneziawg', enabled: '1', awg_config: 'taran-awg:dGVzdA==' };
+		assert.deepEqual(validation.profile(awg), {});
+		assert.ok(validation.profile({ ...awg, awg_config: '' }).awg_config);
+		assert.deepEqual(validation.rule({ enabled: '1', kind: 'geoip', category: 'ru', action: 'proxy', node: 'awg' }, [{ ...awg, '.name': 'awg' }]), {});
+	});
 	test('LuCI drafts can be incomplete; ready profiles require server, port, SNI and credentials', () => {
 		assert.deepEqual(validation.profile({ label: 'Черновик', enabled: '0', uuid: 'unfinished' }), {});
 		assert.ok(validation.profile({ label: ' ', enabled: '0' }).label);
@@ -79,7 +85,7 @@ export function luciChecks(test) {
 		}
 		const uci = { get: (name, section) => config[section], sections: () => [] };
 		const form = { Map, NamedSection: Section, GridSection: Section, Value: Option, Flag: Option, ListValue: Option };
-		const view = new Function('view', 'form', 'uci', 'validation', '_', read('packages/luci-app-taran/htdocs/luci-static/resources/view/taran/settings.js'))({ extend: identity }, form, uci, validation, identity);
+		const view = new Function('view', 'form', 'uci', 'validation', '_', 'rpc', read('packages/luci-app-taran/htdocs/luci-static/resources/view/taran/settings.js'))({ extend: identity }, form, uci, validation, identity, { declare: () => () => { throw Error('Unexpected RPC'); } });
 		const map = view.render(), section = map.sections[1];
 		const uuid = section.children.find(item => item.option === 'uuid');
 		assert.equal(uuid.validate('profile', vless.uuid), true, 'edited valid UUID overrides stale UCI');

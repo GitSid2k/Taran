@@ -43,7 +43,7 @@ taran_preflight() {
 			case "$line" in
 				0:*|32766:*|32767:*|'') ;;
 				12060:*) [ -f "$TARAN_RUN/owned" ] && printf '%s' "$line" | grep -Fq "iif $lan lookup 20260" || exit 1 ;;
-				*) exit 1 ;;
+				*) taran_awg_owned_rule "$line" || exit 1 ;;
 			esac
 		done <<EOF
 $(ip "$family" rule show)
@@ -112,6 +112,7 @@ taran_prepare() {
 		taran_render > "$candidate" || exit 1
 		chmod 600 "$candidate"
 		sing-box check -c "$candidate" >> "$TARAN_RUN/check.log" 2>&1 || { taran_runtime_error sing_box_check_failed; exit 1; }
+		taran_awg_prepare || { taran_runtime_error awg_prepare_failed; exit 1; }
 		# Never replace a working config when validation or sing-box check fails.
 		mv -f "$candidate" "$TARAN_RUN/config.json" || exit 1
 		printf '%s\n' "$lan" > "$TARAN_RUN/lan"
@@ -240,6 +241,7 @@ taran_network_cleanup() {
 taran_teardown() {
 	taran_stop_orphan
 	taran_network_cleanup
+	taran_awg_stop || return 1
 	rm -f "$TARAN_RUN/owned" "$TARAN_RUN/ready" "$TARAN_RUN/error" "$TARAN_RUN/config.json"
 }
 
@@ -271,6 +273,7 @@ taran_run() {
 			# Preserve the rendered config for procd retries, release LAN and DNS.
 			taran_network_cleanup
 		fi
+		taran_awg_stop
 	}
 	trap 'cleanup; exit 0' TERM INT
 	trap cleanup EXIT
@@ -282,6 +285,7 @@ taran_run() {
 		taran_firewall || { taran_runtime_error firewall_failed; return 1; }
 		taran_routes_guard "$lan" block || { taran_runtime_error route_guard_failed; return 1; }
 	fi
+	taran_awg_start || { taran_runtime_error awg_start_failed; return 1; }
 	taran_stop_orphan
 	sing-box run -c "$TARAN_RUN/config.json" > "$TARAN_RUN/backend.log" 2>&1 &
 	TARAN_CHILD=$!
@@ -305,6 +309,10 @@ taran_run() {
 	fi
 	: > "$TARAN_RUN/ready"
 	rm -f "$TARAN_RUN/error"
+	while kill -0 "$TARAN_CHILD" 2>/dev/null; do
+		if ! taran_awg_health; then taran_runtime_error awg_stopped; return 1; fi
+		sleep 2
+	done
 	wait "$TARAN_CHILD"; result=$?; TARAN_CHILD=0
 	taran_runtime_error backend_stopped
 	[ "$result" -ne 0 ] || result=1

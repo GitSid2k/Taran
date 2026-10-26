@@ -65,7 +65,7 @@ export function shareChecks(test) {
 			assert.throws(() => share.parse(link), error => !error.message.includes(secret) && !error.message.includes('vless://' + uuid));
 		}
 	});
-	test('LuCI import updates only new-profile widgets, clears the key, and leaves invalid attempts unchanged', () => {
+	test('LuCI import updates widgets without saving, clears the key, and leaves invalid attempts unchanged', () => {
 		const fields = Object.keys(share.parse(links[0]).values), widgets = {};
 		let renderedMap, checks = 0;
 		class Element {
@@ -91,20 +91,18 @@ export function shareChecks(test) {
 		}
 		const form = { Map, Value: Option, Flag: Option, ListValue: Option, DummyValue: Option, NamedSection: Section, GridSection: Section };
 		const uci = { get() { throw new Error('Import must not write UCI or access the network'); } };
-		const view = new Function('view', 'form', 'uci', 'validation', 'share', '_', 'E', read('view/taran/settings.js'))({ extend: identity }, form, uci, validation, share, identity, E);
+		const view = new Function('view', 'form', 'uci', 'validation', 'share', '_', 'E', 'rpc', read('view/taran/settings.js'))({ extend: identity }, form, uci, validation, share, identity, E, { declare: () => () => { throw Error('VLESS/HY2 must not use RPC'); } });
 		renderedMap = view.render();
 		const profiles = renderedMap.sections[1];
 		const modal = new Section(renderedMap);
 		fields.forEach(key => modal.option(Option, key));
-		profiles.addModalOptions(modal, 'existing');
-		assert.equal(modal.children.length, fields.length, 'no accidental replacement of existing profile');
 		renderedMap.readonly = true; profiles.addModalOptions(modal, 'new');
 		assert.equal(modal.children.length, fields.length);
 		renderedMap.readonly = false; profiles.addModalOptions(modal, 'new');
 		const importer = modal.children[0];
 		assert.equal(importer.option, '_key_import');
 		const element = importer.renderWidget();
-		const input = element.children[0], button = element.children[2], feedback = element.children[3];
+		const input = element.children[0], button = element.children[2], feedback = element.children[4];
 		assert.equal(input.attributes.type, 'password');
 		input.value = links[1]; button.attributes.click();
 		assert.equal(input.value, ''); assert.equal(checks, 1);

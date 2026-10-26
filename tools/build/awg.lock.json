@@ -1,0 +1,7 @@
+{
+  "engine": "github.com/amnezia-vpn/amneziawg-go/v3",
+  "version": "v3.1.20260828",
+  "commit": "b5928efb6ca19f0153958460c3d141f04abc5c2e",
+  "go_version": "1.26.10",
+  "go_linux_amd64_sha256": "ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5"
+}

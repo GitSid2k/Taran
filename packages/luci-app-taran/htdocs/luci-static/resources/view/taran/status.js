@@ -63,7 +63,7 @@ return view.extend({
 			E('h2', {}, ['Taran']),
 			E('p', {}, [E('a', { 'href': L.url('admin', 'services', 'taran', 'settings') }, [_('Настроить подключение и профили')])]),
 			state, E('div', { 'class': 'cbi-page-actions' }, buttons),
-			E('p', {}, [_('Отключение Taran возвращает LAN обычный прямой доступ. AmneziaWG в этой версии ещё не поддерживается.')]),
+			E('p', {}, [_('Отключение Taran снимает его маршруты. AmneziaWG работает через отдельный пакет taran-awg без замены ядра. Для автоматического возврата к Passwall2 при обновлении используйте скрипт безопасного обновления.')]),
 			E('table', { 'class': 'table' }, [
 				row(_('Версия Taran'), status.version), row(_('Профили'), status.node_count),
 				row(_('Конфигурация верна'), yesNo(validation.valid)),

@@ -2,27 +2,46 @@
 'require view';
 'require form';
 'require uci';
+'require rpc';
 'require taran.validation as validation';
 'require taran.share as share';
+
+var importAwg = rpc.declare({ object: 'taran', method: 'import_awg', params: ['input'] });
+
+function endpointReadonly(node, awg) {
+	if (!node) return;
+	var input = node.matches('input') ? node : node.querySelector('input');
+	if (input) {
+		input.readOnly = awg;
+		input.title = awg ? _('Адрес AWG берётся из конфигурации. Для изменения импортируйте обновлённый файл.') : '';
+	}
+}
+function lockAwgEndpoint(section, sectionId, protocol) {
+	section.children.forEach(function(item) {
+		if (item.option !== 'server' && item.option !== 'server_port') return;
+		var widget = item.getUIElement(sectionId);
+		if (widget) endpointReadonly(widget.node, protocol === 'amneziawg');
+	});
+}
+function renderEndpoint(sectionId) {
+	var node = form.Value.prototype.renderWidget.apply(this, arguments);
+	endpointReadonly(node, uci.get('taran', sectionId, 'protocol') === 'amneziawg');
+	return node;
+}
 
 function renderKeyImport(section, sectionId) {
 	var id = 'taran-key-' + sectionId;
 	var feedback = E('p', { 'id': id + '-feedback', 'role': 'status', 'aria-live': 'polite' });
 	var input = E('input', {
-		'id': id, 'type': 'password', 'class': 'cbi-input-text', 'maxlength': 16384,
+		'id': id, 'type': 'password', 'class': 'cbi-input-text', 'maxlength': 131072,
 		'autocomplete': 'off', 'spellcheck': 'false', 'autocapitalize': 'off',
 		'aria-label': _('Ключ подключения'), 'aria-describedby': id + '-help ' + id + '-feedback',
-		'placeholder': 'vless://… / hysteria2://… / hy2://…'
+		'placeholder': 'vless://… / hysteria2://… / vpn://…'
 	});
-	var fill = function() {
-		var parsed;
-		try { parsed = share.parse(input.value); }
-		catch (e) {
-			input.setAttribute('aria-invalid', 'true');
-			feedback.textContent = e.message;
-			input.focus();
-			return;
-		}
+	var failure = function(message) {
+		input.setAttribute('aria-invalid', 'true'); feedback.textContent = message; input.focus();
+	};
+	var apply = function(parsed) {
 		// Fill widgets only. GridSection Save/Cancel owns the UCI transaction.
 		section.children.forEach(function(item) {
 			if (Object.prototype.hasOwnProperty.call(parsed.values, item.option)) {
@@ -31,15 +50,40 @@ function renderKeyImport(section, sectionId) {
 			}
 		});
 		section.map.checkDepends();
+		lockAwgEndpoint(section, sectionId, parsed.values.protocol);
 		section.children.forEach(function(item) { item.triggerValidation(sectionId); });
 		input.value = ''; input.removeAttribute('aria-invalid');
 		feedback.textContent = [_('Поля заполнены. Проверьте их и сохраните профиль. Соединение автоматически не включается.')].concat(parsed.warnings).join(' ');
 	};
+	var busy = false;
+	var fillAwg = function(value) {
+		if (busy) return Promise.resolve();
+		busy = true; input.disabled = true;
+		feedback.textContent = _('Проверка конфигурации AWG…');
+		return importAwg(value).then(function(result) {
+			if (!result || !result.ok) { failure(result && result.error || _('Не удалось разобрать AWG. Экспортируйте клиентский файл .conf из Amnezia.')); return; }
+			apply(result);
+		}).catch(function() { failure(_('Проверка AWG недоступна. Установите пакет taran-awg 0.5.0 и повторите импорт.')); })
+		.finally(function() { busy = false; input.disabled = false; });
+	};
+	var fill = function() {
+		if (busy) return;
+		if (/^\s*vpn:\/\//.test(input.value)) return fillAwg(input.value);
+		try { apply(share.parse(input.value)); } catch (e) { failure(e.message); }
+	};
+	var file = E('input', { 'type': 'file', 'accept': '.conf', 'aria-label': _('Файл конфигурации AWG') });
+	file.addEventListener('change', function() {
+		if (busy || !file.files || !file.files[0]) return;
+		var selected = file.files[0]; file.value = '';
+		if (selected.size > 65536) { failure(_('Файл AWG слишком большой: максимум 64 КиБ.')); return; }
+		selected.text().then(fillAwg).catch(function() { failure(_('Не удалось прочитать файл AWG.')); });
+	});
 	input.addEventListener('keydown', function(ev) { if (ev.key === 'Enter') { ev.preventDefault(); fill(); } });
 	return E('div', {}, [
 		input,
-		E('p', { 'id': id + '-help', 'class': 'cbi-value-description' }, _('Вставьте одну ссылку соединения целиком. Для ручной настройки оставьте поле пустым.')),
+		E('p', { 'id': id + '-help', 'class': 'cbi-value-description' }, _('Вставьте ключ соединения или выберите клиентский файл AWG .conf. AWG проверяется на вашем роутере; импорт не включает соединение.')),
 		E('button', { 'type': 'button', 'class': 'cbi-button cbi-button-action', 'click': fill }, _('Заполнить по ключу')),
+		E('p', {}, [ E('label', {}, [ _('Файл AWG .conf: '), file ]) ]),
 		feedback
 	]);
 }
@@ -125,14 +169,14 @@ return view.extend({
 		o = s.taboption('network', form.Value, 'tun_mtu', _('MTU туннеля'));
 		o.default = '1400'; o.datatype = 'range(1280,9000)'; o.rmempty = false;
 
-		s = m.section(form.GridSection, 'node', _('Профили'), _('Добавьте VLESS или Hysteria2 по ключу подключения или заполните параметры вручную. Незавершённый профиль можно сохранить как черновик.'));
+		s = m.section(form.GridSection, 'node', _('Профили'), _('Добавьте VLESS, Hysteria2 или AmneziaWG. Для AWG выберите клиентский файл .conf или вставьте vpn://. Незавершённый профиль можно сохранить как черновик.'));
 		s.anonymous = true; s.addremove = true; s.nodescriptions = true;
 		s.addbtntitle = _('Добавить профиль'); s.modaltitle = _('Параметры профиля');
 		s.tab('server', _('Сервер'));
 		s.tab('tls', _('TLS / REALITY'));
 		s.tab('transport', _('Транспорт и скорость'));
 		s.addModalOptions = function(modal, sectionId) {
-			if (this.map.readonly || this.map.addedSection !== sectionId) return;
+			if (this.map.readonly) return;
 			var importer = modal.taboption('server', form.DummyValue, '_key_import', _('Ключ подключения'));
 			importer.renderWidget = function() { return renderKeyImport(modal, sectionId); };
 			// The transient key is never a UCI option, including on form Save.
@@ -151,14 +195,20 @@ return view.extend({
 		o.default = '0'; o.rmempty = false;
 		o.description = _('Включите после заполнения параметров на всех вкладках. Для сохранения черновика оставьте выключенным.');
 		o = field('server', form.ListValue, 'protocol', _('Протокол'), null, true);
-		o.value('vless', 'VLESS'); o.value('hysteria2', 'Hysteria2'); o.default = 'vless'; o.rmempty = false;
+		o.value('vless', 'VLESS'); o.value('hysteria2', 'Hysteria2'); o.value('amneziawg', 'AmneziaWG 3.1'); o.default = 'vless'; o.rmempty = false;
+		o.onchange = function(ev, sectionId, value) { lockAwgEndpoint(this.section, sectionId, value); };
+		o = field('server', form.Value, 'awg_config', _('Конфигурация AWG'), 'amneziawg'); o.password = true;
+		o.description = _('Заполняется при импорте файла или vpn://. Содержит приватный ключ. Для изменения параметров импортируйте обновлённую конфигурацию.');
 		o = field('server', form.Value, 'server', _('Сервер'), null, true);
+		o.renderWidget = renderEndpoint;
 		o.placeholder = 'vpn.example.net'; o.description = _('Имя или IP, без https://, порта и квадратных скобок.');
 		o = field('server', form.Value, 'server_port', _('Порт'), null, true); o.placeholder = '443';
+		o.renderWidget = renderEndpoint;
 		o = field('server', form.Value, 'uuid', _('UUID VLESS'), 'vless'); o.password = true;
 		o = field('server', form.Value, 'password', _('Пароль Hysteria2'), 'hysteria2'); o.password = true;
 		o.description = _('Если сервер использует userpass, укажите имя:пароль целиком.');
 		o = field('tls', form.Value, 'tls_server_name', _('Имя сервера TLS (SNI)'));
+		o.depends('protocol', 'vless'); o.depends('protocol', 'hysteria2');
 		o.placeholder = 'vpn.example.net'; o.description = _('Возьмите SNI из параметров вашего сервера.');
 		o = field('tls', form.ListValue, 'tls_mode', _('Защита TLS'), 'vless');
 		o.value('tls', 'TLS'); o.value('reality', 'REALITY'); o.default = 'tls';
@@ -172,6 +222,7 @@ return view.extend({
 		o.depends({ protocol: 'vless', tls_mode: 'reality' });
 		o.description = _('До 16 шестнадцатеричных символов, чётное количество. Пустое значение допустимо, если так настроен сервер.');
 		o = field('tls', form.Flag, 'tls_insecure', _('Не проверять сертификат')); o.default = '0'; o.rmempty = false;
+		o.depends('protocol', 'vless'); o.depends('protocol', 'hysteria2');
 		o.description = _('Только для диагностики собственного сервера. Для REALITY отметка должна быть выключена.');
 		o = field('transport', form.ListValue, 'transport', _('Транспорт VLESS'), 'vless');
 		o.value('tcp', 'TCP'); o.value('ws', 'WebSocket'); o.default = 'tcp';
@@ -194,7 +245,7 @@ return view.extend({
 		s.addModalOptions = function(modal) {
 			modal.children.forEach(function(item) {
 				if (item.option === 'category') item.description = _('Примеры geosite: youtube, telegram, category-ads-all. Примеры geoip: ru, us. Только имя категории из SagerNet, без префикса.');
-				if (item.option === 'node') item.description = _('Выберите любой готовый VLESS или Hysteria2. При удалении профиля замените его во всех включённых правилах.');
+				if (item.option === 'node') item.description = _('Выберите готовый VLESS, Hysteria2 или AmneziaWG. При удалении профиля замените его во всех включённых правилах.');
 			});
 		};
 		function ruleField(type, key, label) {

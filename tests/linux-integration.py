@@ -209,7 +209,7 @@ jshn() {{ LD_LIBRARY_PATH={shlex.quote(str(test_libs))} {shlex.quote(str(host/'b
 . {shlex.quote(str(project/'tests/support/runtime.sh'))}
 . {shlex.quote(str(host/'share/libubox/jshn.sh'))}
 . {shlex.quote(str(work/'fixture.sh'))}
-for lib in core validation sing-box runtime; do . {shlex.quote(str(project/'packages/taran-core/files/usr/lib/taran'))}/$lib.sh; done
+for lib in core validation awg sing-box runtime; do . {shlex.quote(str(project/'packages/taran-core/files/usr/lib/taran'))}/$lib.sh; done
 TARAN_RUN={shlex.quote(str(work/'runtime'))}
 uci() {{ case "$*" in *firewall*) printf 0 ;; *enabled*) if [ -f {shlex.quote(str(work/'disabled'))} ]; then printf 0; else printf 1; fi ;; esac; }}
 logger() {{ :; }}
@@ -236,11 +236,12 @@ case "$1" in prepare) taran_prepare ;; run) taran_run ;; stop) taran_teardown ;;
                 (work/"fixture.sh").write_text(text)
             # Real updater profile probe. Only the public 204 endpoints are
             # redirected to our TLS server; SOCKS, credentials and sing-box are real.
-            updater=(project/'tools/router/taran-safe-update-0.4.0.sh').read_text()
+            updater=(project/'tools/router/taran-safe-update-0.5.0.sh').read_text()
             updater=updater.split('[ "$(id -u)" = 0 ]',1)[0]
             updater=updater.replace('. /lib/functions.sh', ':')
             updater=updater.replace('. /usr/share/libubox/jshn.sh', ':')
             updater=updater.replace('/usr/lib/taran/sing-box.sh',str(project/'packages/taran-core/files/usr/lib/taran/sing-box.sh'))
+            updater=updater.replace('/usr/lib/taran/awg.sh',str(project/'packages/taran-core/files/usr/lib/taran/awg.sh'))
             (work/'updater-functions.sh').write_text(updater)
             probe_wrapper=work/'probe-wrapper.sh'
             probe_wrapper.write_text(common.split('case "$1" in prepare)',1)[0] + '\n. ' + shlex.quote(str(work/'updater-functions.sh')) +

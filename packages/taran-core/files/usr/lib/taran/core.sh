@@ -5,7 +5,7 @@ taran_header() {
 	taran_backend_supported && available=1
 	json_init
 	json_add_int schema_version 1
-	json_add_string version "0.4.0"
+	json_add_string version "0.5.0"
 	json_add_string stage "lan-tun"
 	json_add_boolean runtime_available "$available"
 }
@@ -44,6 +44,7 @@ taran_status() {
 		error="$(head -n 1 "$TARAN_RUN/error")"
 		case "$error" in *[!a-z_]*|'') error=runtime_failed ;; esac
 	fi
+	if [ "$ready" = 1 ] && ! taran_awg_health; then ready=0; error=awg_stopped; fi
 	if [ "$requested" = 1 ]; then
 		state=starting
 		[ -z "$error" ] || state=error
@@ -97,7 +98,7 @@ taran_doctor() {
 	[ -c /dev/net/tun ] && tun_node=1
 	[ -d /sys/class/misc/tun ] && tun_driver=1
 	[ -f /usr/lib/taran/adapters/amneziawg.json ] && awg_adapter=1
-	command -v amneziawg-go >/dev/null 2>&1 && awg_go=1
+	[ -x /usr/libexec/taran-amneziawg-go ] && awg_go=1
 	command -v awg >/dev/null 2>&1 && awg_tools=1
 	taran_version_mismatch "$kernel" "$kernel_package" && kernel_mismatch=1
 	taran_version_mismatch "$sing_version" "$sing_package" && sing_mismatch=1
@@ -130,6 +131,8 @@ taran_doctor() {
 	json_add_boolean go_binary_present "$awg_go"
 	json_add_boolean tools_present "$awg_tools"
 	json_add_boolean protocol_3_1_verified 0
+	json_add_string engine_version "v3.1.20260828"
+	json_add_string implementation "userspace"
 	json_close_object
 	json_add_array warnings
 	[ "$kernel_mismatch" -eq 0 ] ||

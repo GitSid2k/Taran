@@ -5,5 +5,6 @@ umask 077
 . /lib/functions.sh
 . /usr/share/libubox/jshn.sh
 . /usr/lib/taran/validation.sh
+. /usr/lib/taran/awg.sh
 . /usr/lib/taran/runtime.sh
 taran_run

@@ -58,6 +58,7 @@ with open(destination, "w") as out:
 PY
 
 cd "$sdk"
+awg_go="$(bash "$project/tools/build/prepare-go.sh" "$project" "$work")"
 ./scripts/feeds update -a
 ./scripts/feeds install -p taran taran-core taran-awg luci-app-taran
 # Keep the SDK's fixed target; select only the requested packages and dependencies.
@@ -76,7 +77,7 @@ case "$jobs" in ''|*[!0-9]*) echo "Invalid TARAN_BUILD_JOBS" >&2; exit 1 ;; esac
 [ "$jobs" -ge 1 ] && [ "$jobs" -le 64 ]
 for package in taran-core taran-awg luci-app-taran; do
 	make "package/$package/clean" V=s
-	make -j"$jobs" "package/$package/compile" V=s
+	make -j"$jobs" "package/$package/compile" TARAN_GO="$awg_go" V=s
 done
 
 output="$work/results/$source_hash"
@@ -84,7 +85,7 @@ mkdir -p "$output"
 for package in taran-core taran-awg luci-app-taran; do
 	version="$(sed -n 's/^PKG_VERSION:=//p' "$snapshot/$package/Makefile")"
 	release="$(sed -n 's/^PKG_RELEASE:=//p' "$snapshot/$package/Makefile")"
-	mapfile -t matches < <(find "$sdk/bin/packages" -type f -name "${package}_${version}-r${release}_all.ipk")
+	mapfile -t matches < <(find "$sdk/bin/packages" -type f -name "${package}_${version}-r${release}_*.ipk")
 	if [ "${#matches[@]}" -ne 1 ]; then
 		echo "Expected exactly one output for $package, got ${#matches[@]}." >&2
 		exit 1
@@ -94,6 +95,7 @@ done
 cp .config "$output/sdk.config"
 cp feeds.conf "$output/feeds.conf"
 cp "$lock" "$output/sdk.lock.json"
+cp "$project/tools/build/awg.lock.json" "$output/awg.lock.json"
 (
 	cd "$project"
 	find packages -type f -print0 | sort -z | xargs -0 sha256sum
@@ -101,6 +103,7 @@ cp "$lock" "$output/sdk.lock.json"
 {
 	printf 'SDK_SHA256=%s\nSOURCE_SHA256=%s\n' "$sdk_hash" "$source_hash"
 	printf 'BUILD_UTC=%s\n' "$(date -u +%FT%TZ)"
+	"$awg_go" version
 	for feed in base packages luci; do
 		printf '%s=' "$feed"
 		git -C "feeds/$feed" rev-parse HEAD

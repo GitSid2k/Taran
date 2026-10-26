@@ -21,6 +21,7 @@ EXPECTED = {
             "usr/lib/taran/validation.sh": 0o644,
             "usr/lib/taran/sing-box.sh": 0o644,
             "usr/lib/taran/runtime.sh": 0o644,
+            "usr/lib/taran/awg.sh": 0o644,
             "usr/libexec/taran-run": 0o755,
             "usr/share/nftables.d/chain-pre/forward/90-taran.nft": 0o644,
             "usr/share/nftables.d/chain-pre/input/90-taran.nft": 0o644,
@@ -29,7 +30,8 @@ EXPECTED = {
     },
     "taran-awg": {
         "depends": {"libc", "taran-core"},
-        "files": {"usr/lib/taran/adapters/amneziawg.json": 0o644},
+        "files": {"usr/lib/taran/adapters/amneziawg.json": 0o644, "usr/libexec/taran-amneziawg-go": 0o755,
+                  **{f"usr/share/licenses/taran-awg/{name}.txt": 0o644 for name in ["amneziawg-go", "go", "x-crypto", "x-net", "x-sys"]}},
     },
     "luci-app-taran": {
         "depends": {"libc", "luci-base", "taran-core"},
@@ -80,14 +82,14 @@ def verify(package):
         name = metadata["Package"]
         assert name in EXPECTED, f"Unexpected package: {name}"
         expected = EXPECTED[name]
-        assert metadata["Architecture"] == "all", metadata
-        assert metadata["Version"] == ("0.4.1-r1" if name == "luci-app-taran" else "0.4.0-r1"), metadata
+        assert metadata["Architecture"] == ("aarch64_generic" if name == "taran-awg" else "all"), metadata
+        assert metadata["Version"] == "0.5.0-r1", metadata
         dependencies = {re.split(r"\s|\(", item.strip(), 1)[0]
                         for item in metadata.get("Depends", "").split(",") if item.strip()}
         assert dependencies <= expected["depends"], (name, dependencies)
         assert expected["depends"] - {"libc"} <= dependencies, (name, dependencies)
         if name == "luci-app-taran":
-            assert "taran-core (>= 0.4.0-r1)" in metadata["Depends"], metadata
+            assert "taran-core (>= 0.5.0-r1)" in metadata["Depends"], metadata
         scripts = {}
         for entry in entries.values():
             assert not entry.issym() and not entry.islnk(), entry.name
@@ -110,8 +112,18 @@ def verify(package):
             assert entry.uid == 0 and entry.gid == 0, f"Unexpected owner: {path}"
             if entry.isfile():
                 content = data.extractfile(entry).read()
-                assert not content.startswith(b"\x7fELF"), f"Unexpected native binary: {path}"
-                assert b"\r\n" not in content, f"CRLF in {path}"
+                if path == "usr/libexec/taran-amneziawg-go":
+                    # ELF64 little endian, AArch64 (EM_AARCH64=183). Static Go
+                    # binaries must have no PT_INTERP / PT_DYNAMIC segments.
+                    import struct
+                    assert content[:6] == b"\x7fELF\x02\x01"
+                    assert struct.unpack_from("<H", content, 18)[0] == 183
+                    phoff = struct.unpack_from("<Q", content, 32)[0]
+                    size, count = struct.unpack_from("<HH", content, 54)
+                    assert all(struct.unpack_from("<I", content, phoff + i * size)[0] not in (2, 3) for i in range(count))
+                else:
+                    assert not content.startswith(b"\x7fELF"), f"Unexpected native binary: {path}"
+                    assert b"\r\n" not in content, f"CRLF in {path}"
                 payload[path] = {"mode": oct(entry.mode & 0o777), "bytes": entry.size}
                 if path.endswith(".json"):
                     json.loads(content)
@@ -129,7 +141,7 @@ def verify(package):
             assert "bootguard" not in data.extractfile(entries["etc/init.d/taran-guard"]).read().decode()
         if name == "luci-app-taran":
             acl = json.load(data.extractfile(entries["usr/share/rpcd/acl.d/luci-app-taran.json"]))
-            assert acl["luci-app-taran"]["write"] == {"uci": ["taran"], "ubus": {"taran": ["start", "stop", "apply"]}}
+            assert acl["luci-app-taran"]["write"] == {"uci": ["taran"], "ubus": {"taran": ["start", "stop", "apply", "import_awg"]}}
     return {
         "file": package.name, "sha256": hashlib.sha256(package.read_bytes()).hexdigest(),
         "control": metadata, "payload": payload, "installation_scripts": scripts,

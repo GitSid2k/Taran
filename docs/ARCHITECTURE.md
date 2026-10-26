@@ -109,18 +109,29 @@ inet taran, таблица 20260, priority 12060 с lookup 20260 и только
 ## CLI, RPC и секреты
 
 Чтение: status, doctor, validate. Запись: только фиксированные start, stop,
-apply без пользовательских команд или путей. ACL разрешает UCI taran и
+apply, а также import_awg с текстом профиля без пользовательских команд или путей. ACL разрешает UCI taran и
 эти действия; доступа к shell и произвольным файлам нет.
 RPC возвращает ошибку в JSON даже при неудачной операции, чтобы LuCI её показал.
 
 Runtime directory /var/run/taran имеет 0700; JSON, PID и журналы создаются
 с umask 077. Диагностика не содержит endpoints, UUID, паролей, ключей или
 сырого backend log. runtime_ready не является доказательством успешного
-handshake: connectivity_verified=false до внешней проверки клиентом.
+доступа в Интернет: AWG ожидает handshake, но connectivity_verified=false
+до внешней проверки клиентом.
+
+## AmneziaWG 3.1
+
+Отдельный `/usr/libexec/taran-amneziawg-go` использует официальные Go-пакеты
+device/tun/conn. Каждый используемый профиль получает `tawg0..7`, таблицу
+`20270..20277`, такой же fwmark и приоритет `12100..12107`. sing-box направляет
+outbound через bind_interface/routing_mark. Таблицы содержат unreachable default,
+чтобы отсутствие разрешённого маршрута или IPv6-адреса не выпускало трафик в WAN.
+Глобальный WAN-маршрут не заменяется. PID/start-time и alias интерфейса
+ограничивают очистку ресурсами Taran. [Подробности](AWG_IMPLEMENTATION.md).
 
 ## Неподдерживаемое
 
-AWG, gRPC, XHTTP, импорт ссылок, произвольные домены/CIDR, несколько LAN/VLAN,
+gRPC, XHTTP, импорт подписок, произвольные домены/CIDR, несколько LAN/VLAN,
 проверка доступности удалённого сервера, локальные имена dnsmasq и весь трафик самого роутера.
 Распознавание geosite не гарантируется при клиентском DoH, ECH или общем IP
 и устаревшей DNS-карте; FakeIP не используется.

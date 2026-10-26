@@ -2,10 +2,17 @@
 
 case "${1:-}" in
 	list)
-		printf '%s\n' '{"status":{},"doctor":{},"validate":{},"start":{},"stop":{},"apply":{}}'
+		printf '%s\n' '{"status":{},"doctor":{},"validate":{},"start":{},"stop":{},"apply":{},"import_awg":{"input":""}}'
 		;;
 	call)
 		case "${2:-}" in
+			import_awg)
+				if [ ! -x /usr/libexec/taran-amneziawg-go ]; then
+					printf '%s\n' '{"ok":false,"error":"Install taran-awg 0.5.0 to import AWG profiles."}'
+					exit 0
+				fi
+				exec /usr/libexec/taran-amneziawg-go import
+				;;
 			status|doctor)
 				exec /usr/sbin/taran "$2"
 				;;

@@ -17,6 +17,7 @@ esac
 . /usr/share/libubox/jshn.sh
 . /usr/lib/taran/core.sh
 . /usr/lib/taran/validation.sh
+. /usr/lib/taran/awg.sh
 . /usr/lib/taran/sing-box.sh
 . /usr/lib/taran/runtime.sh
 

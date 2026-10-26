@@ -17,3 +17,10 @@ jobs:
           node-version: '22'
       - run: node tests/check.mjs
       - run: python3 tests/safe-update.py
+      - run: TARAN_TEST_UPDATE_VERSION=0.5.0 python3 tests/safe-update.py
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.10'
+          cache-dependency-path: packages/taran-awg/src/go.sum
+      - run: go test -race ./...
+        working-directory: packages/taran-awg/src

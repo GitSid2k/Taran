@@ -37,6 +37,7 @@ function shell(script, expected = 0) {
 }
 function files(dir) {
 	return readdirSync(resolve(root, dir), { withFileTypes: true }).flatMap(entry => {
+		if (entry.name === '__pycache__' || entry.name.endsWith('.pyc')) return [];
 		const path = `${dir}/${entry.name}`;
 		return entry.isDirectory() ? files(path) : [path];
 	});
@@ -116,6 +117,7 @@ function backend(config, command = 'validate', expected = 0, extra = '') {
 . tests/support/runtime.sh
 . ${quote(core)}
 . packages/taran-core/files/usr/lib/taran/validation.sh
+. packages/taran-core/files/usr/lib/taran/awg.sh
 . packages/taran-core/files/usr/lib/taran/sing-box.sh
 . packages/taran-core/files/usr/lib/taran/runtime.sh
 TARAN_RUN=/tmp/taran-unit-does-not-exist
@@ -169,9 +171,9 @@ test('missing UCI and unsupported schema fail', () => {
 	const config = defaultConfig(); config.global.schema_version = '2';
 	hasError(backend(config, 'validate', 1), 'unsupported_schema');
 });
-test('enabled VLESS and Hysteria2 profiles validate; AWG is rejected', () => {
+test('enabled VLESS and Hysteria2 profiles validate; AWG requires its adapter', () => {
 	for (const protocol of ['vless', 'hysteria2']) assert.equal(backend(enabledProfile(protocol)).valid, true);
-	hasError(backend(enabledProfile('amneziawg'), 'validate', 1), 'unsupported_protocol');
+	hasError(backend(enabledProfile('amneziawg'), 'validate', 1), 'awg_missing');
 });
 test('a draft can be saved without credentials; connecting requires a profile', () => {
 	const config = enabledProfile(); config.primary = { TYPE: 'node', enabled: '0' }; config.global.active_node = '';
@@ -237,6 +239,25 @@ test('REALITY and WebSocket render only applicable transport fields', () => {
 	config.primary.ws_path = '/path?ed=2048'; config.primary.ws_host = 'ws.example';
 	assert.equal(backend(config, 'render').outbounds[0].transport.headers.Host, 'ws.example');
 });
+test('AWG geo rules select independent marked interfaces; unused AWG profiles are omitted', () => {
+	const config = enabledProfile('amneziawg');
+	config.backup = { ...config.primary };
+	config.unused = { ...config.primary };
+	config.global.routing_mode = 'rules';
+	config.video = { TYPE: 'rule', enabled: '1', kind: 'geosite', category: 'youtube', action: 'proxy', node: 'backup' };
+	config.country = { TYPE: 'rule', enabled: '1', kind: 'geoip', category: 'ru', action: 'proxy', node: 'primary' };
+	const result = backend(config, 'render');
+	assert.deepEqual(result.outbounds, [
+		{ type: 'direct', tag: 'proxy', bind_interface: 'tawg0', routing_mark: 20270 },
+		{ type: 'direct', tag: 'node-backup', bind_interface: 'tawg1', routing_mark: 20271 },
+		{ type: 'direct', tag: 'direct' }
+	]);
+	assert.ok(result.route.rules.some(r => r.rule_set === 'geosite-youtube' && r.outbound === 'node-backup'));
+	assert.ok(result.route.rules.some(r => r.rule_set === 'geoip-ru' && r.outbound === 'proxy'));
+	assert.ok(result.dns.servers.some(s => s.detour === 'node-backup'));
+	assert.ok(!result.dns.servers.some(s => s.detour === 'node-unused'));
+});
+
 test('password escaping is exact and diagnostics omit secrets and endpoints', () => {
 	const config = enabledProfile('hysteria2');
 	config.primary.password = 'quote"\\ slash\n$(echo INJECTED >&2)';
@@ -327,11 +348,11 @@ test('firewall generation confines LAN, blocks bypass and intercepts TCP/UDP DNS
 });
 test('RPC has fixed actions; internal rendering and shell execution are inaccessible', () => {
 	const methods = JSON.parse(shell("sh " + quote(rpcPlugin) + " list"));
-	assert.deepEqual(Object.keys(methods).sort(), ['apply', 'doctor', 'start', 'status', 'stop', 'validate']);
+	assert.deepEqual(Object.keys(methods).sort(), ['apply', 'doctor', 'import_awg', 'start', 'status', 'stop', 'validate']);
 	for (const method of ['prepare', 'teardown', 'render', 'doctor; echo INJECTED'])
 		shell("sh " + quote(rpcPlugin) + " call " + quote(method), 2);
 	const acl = JSON.parse(read('packages/luci-app-taran/root/usr/share/rpcd/acl.d/luci-app-taran.json'))['luci-app-taran'];
-	assert.deepEqual(acl.write, { ubus: { taran: ['start', 'stop', 'apply'] }, uci: ['taran'] });
+	assert.deepEqual(acl.write, { ubus: { taran: ['start', 'stop', 'apply', 'import_awg'] }, uci: ['taran'] });
 });
 test('diagnostics detect R6S kernel and binary/package discrepancies', () => {
 	const report = backend(defaultConfig(), 'doctor', 0, `

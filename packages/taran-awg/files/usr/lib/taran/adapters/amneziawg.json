@@ -3,8 +3,9 @@
   "id": "amneziawg",
   "protocols": ["amneziawg"],
   "protocol_version": "3.1",
-  "binaries": ["amneziawg-go", "awg"],
+  "binaries": ["/usr/libexec/taran-amneziawg-go"],
   "requires": ["tun"],
-  "implemented": false,
-  "scope": "Userspace AWG; version compatibility and handshake pending"
+  "implemented": true,
+  "engine_version": "v3.1.20260828",
+  "scope": "Official userspace engine; single-peer profiles; authenticated handshake before LAN takeover"
 }
