@@ -4,6 +4,7 @@ import { resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { luciChecks } from './luci.mjs';
+import { shareChecks, share, links as shareLinks } from './share.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const read = path => readFileSync(resolve(root, path), 'utf8');
@@ -133,6 +134,25 @@ function hasError(result, code) {
 	assert.equal(result.valid, false);
 	assert.ok(result.errors.some(error => error.code === code), JSON.stringify(result));
 }
+
+shareChecks(test);
+test('imported profiles pass backend validation and preserve credentials in sing-box JSON', () => {
+	for (const link of shareLinks) {
+		const profile = share.parse(link).values, config = enabledProfile(profile.protocol);
+		config.primary = { TYPE: 'node', ...profile };
+		assert.equal(backend(config).valid, true);
+		const outbound = backend(config, 'render').outbounds[0];
+		assert.equal(outbound.type, profile.protocol);
+		assert.equal(outbound.server, profile.server);
+		assert.equal(outbound.server_port, Number(profile.server_port));
+		assert.equal(outbound.tls.server_name, profile.tls_server_name);
+		if (profile.protocol === 'vless') assert.equal(outbound.uuid, profile.uuid);
+		else assert.equal(outbound.password, profile.password);
+		if (profile.obfs_password) assert.equal(outbound.obfs.password, profile.obfs_password);
+		if (profile.transport === 'ws') assert.equal(outbound.transport.path, profile.ws_path);
+		if (profile.tls_mode === 'reality') assert.equal(outbound.tls.reality.public_key, profile.reality_public_key);
+	}
+});
 
 
 test('default configuration stays disabled and valid', () => {

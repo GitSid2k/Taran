@@ -3,6 +3,46 @@
 'require form';
 'require uci';
 'require taran.validation as validation';
+'require taran.share as share';
+
+function renderKeyImport(section, sectionId) {
+	var id = 'taran-key-' + sectionId;
+	var feedback = E('p', { 'id': id + '-feedback', 'role': 'status', 'aria-live': 'polite' });
+	var input = E('input', {
+		'id': id, 'type': 'password', 'class': 'cbi-input-text', 'maxlength': 16384,
+		'autocomplete': 'off', 'spellcheck': 'false', 'autocapitalize': 'off',
+		'aria-label': _('Ключ подключения'), 'aria-describedby': id + '-help ' + id + '-feedback',
+		'placeholder': 'vless://… / hysteria2://… / hy2://…'
+	});
+	var fill = function() {
+		var parsed;
+		try { parsed = share.parse(input.value); }
+		catch (e) {
+			input.setAttribute('aria-invalid', 'true');
+			feedback.textContent = e.message;
+			input.focus();
+			return;
+		}
+		// Fill widgets only. GridSection Save/Cancel owns the UCI transaction.
+		section.children.forEach(function(item) {
+			if (Object.prototype.hasOwnProperty.call(parsed.values, item.option)) {
+				var widget = item.getUIElement(sectionId);
+				if (widget) widget.setValue(parsed.values[item.option]);
+			}
+		});
+		section.map.checkDepends();
+		section.children.forEach(function(item) { item.triggerValidation(sectionId); });
+		input.value = ''; input.removeAttribute('aria-invalid');
+		feedback.textContent = [_('Поля заполнены. Проверьте их и сохраните профиль. Соединение автоматически не включается.')].concat(parsed.warnings).join(' ');
+	};
+	input.addEventListener('keydown', function(ev) { if (ev.key === 'Enter') { ev.preventDefault(); fill(); } });
+	return E('div', {}, [
+		input,
+		E('p', { 'id': id + '-help', 'class': 'cbi-value-description' }, _('Вставьте одну ссылку соединения целиком. Для ручной настройки оставьте поле пустым.')),
+		E('button', { 'type': 'button', 'class': 'cbi-button cbi-button-action', 'click': fill }, _('Заполнить по ключу')),
+		feedback
+	]);
+}
 
 // Read widgets from their current map, including the GridSection modal. UCI
 // alone still contains the old values while the user is editing a profile.
@@ -85,12 +125,20 @@ return view.extend({
 		o = s.taboption('network', form.Value, 'tun_mtu', _('MTU туннеля'));
 		o.default = '1400'; o.datatype = 'range(1280,9000)'; o.rmempty = false;
 
-		s = m.section(form.GridSection, 'node', _('Профили'), _('VLESS и Hysteria2. Настройки сервера вводятся вручную; незавершённый профиль можно сохранить как черновик.'));
+		s = m.section(form.GridSection, 'node', _('Профили'), _('Добавьте VLESS или Hysteria2 по ключу подключения или заполните параметры вручную. Незавершённый профиль можно сохранить как черновик.'));
 		s.anonymous = true; s.addremove = true; s.nodescriptions = true;
 		s.addbtntitle = _('Добавить профиль'); s.modaltitle = _('Параметры профиля');
 		s.tab('server', _('Сервер'));
 		s.tab('tls', _('TLS / REALITY'));
 		s.tab('transport', _('Транспорт и скорость'));
+		s.addModalOptions = function(modal, sectionId) {
+			if (this.map.readonly || this.map.addedSection !== sectionId) return;
+			var importer = modal.taboption('server', form.DummyValue, '_key_import', _('Ключ подключения'));
+			importer.renderWidget = function() { return renderKeyImport(modal, sectionId); };
+			// The transient key is never a UCI option, including on form Save.
+			importer.write = function() {}; importer.remove = function() {};
+			modal.children.unshift(modal.children.pop());
+		};
 		function field(tab, type, key, label, protocol, inTable) {
 			var item = s.taboption(tab, type, key, label);
 			item.modalonly = inTable ? null : true; item.rmempty = true; item.validate = validateProfile;
