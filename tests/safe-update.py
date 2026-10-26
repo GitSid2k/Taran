@@ -44,6 +44,9 @@ elif name == 'ubus':
         print(json.dumps({'board_name':'wrong' if mode=='board' else 'friendlyelec,nanopi-r6s', 'release':{'version':'24.10.2'}}))
     else: event('ubus '+' '.join(args)); print('{}')
 elif name == 'jsonfilter':
+    if mode=='status-race' and os.environ.get('TARAN_FIXTURE_PROBE_ID')=='reader':
+        (root/'reader-waiting').touch()
+        while not (root/'release-reader').exists(): time.sleep(.01)
     data=json.loads(pathlib.Path(args[args.index('-i')+1]).read_text() if '-i' in args else sys.stdin.read())
     key=args[args.index('-e')+1][2:]
     for field in key.split('.'): data=data[field]
@@ -81,6 +84,9 @@ elif name=='taran':
     action=args[0]; event('taran '+action)
     data=load('taran')
     if action=='status':
+        if mode=='status-race' and os.environ.get('TARAN_FIXTURE_PROBE_ID')=='writer':
+            (root/'writer-waiting').touch()
+            while not (root/'release-writer').exists(): time.sleep(.01)
         ready=data['global'].get('enabled')=='1' and mode!='runtime-failure' and not (root/'lose-runtime').exists()
         print(json.dumps({'runtime_ready':ready,'enabled_requested':data['global'].get('enabled')=='1'}))
     elif action=='start': data['global']['enabled']='1'; save('taran',data)
@@ -268,7 +274,33 @@ config_foreach() { :; }
         pid=int((self.state/'worker.pid').read_text().split()[0]); os.kill(pid,signal.SIGHUP)
         self.assertNotEqual(self.command(self.root/'packages',180).returncode,0)
         self.wait(lambda:self.value('phase')=='awaiting-lan-confirmation')
-        self.assertEqual(self.command('confirm').returncode,0)
+        confirmed=self.command('confirm')
+        self.assertEqual(confirmed.returncode,0,(confirmed.stdout,confirmed.stderr))
+
+    def test_concurrent_runtime_checks_keep_independent_status_snapshots(self):
+        # Pause a reader after status returns, then start another status call.
+        # A shared redirected file would now be truncated under the first reader.
+        source=self.script.read_text()
+        function=source[source.index('runtime_ok() {'):source.index('\nworker() {')]
+        env={**self.env, 'PATH':str(self.root/'bin')+':/usr/bin:/bin',
+             'STATE':str(self.root), 'TARAN_FIXTURE_MODE':'status-race'}
+        processes=[]
+        try:
+            for identity in ('reader','writer'):
+                processes.append(subprocess.Popen([*self.router_shell,'-c',function+'\nruntime_ok'],
+                    env={**env,'TARAN_FIXTURE_PROBE_ID':identity}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+                self.wait(lambda:(self.root/(identity+'-waiting')).exists())
+            (self.root/'release-reader').touch()
+            output=processes[0].communicate(timeout=10)
+            self.assertEqual(processes[0].returncode,0,output)
+            (self.root/'release-writer').touch()
+            output=processes[1].communicate(timeout=10)
+            self.assertEqual(processes[1].returncode,0,output)
+        finally:
+            (self.root/'release-reader').touch(); (self.root/'release-writer').touch()
+            for process in processes:
+                if process.poll() is None: process.terminate()
+                process.communicate(timeout=10)
 
     def test_stale_pid_record_does_not_kill_foreign_process(self):
         self.start(); self.wait(lambda:self.value('phase')=='awaiting-lan-confirmation')

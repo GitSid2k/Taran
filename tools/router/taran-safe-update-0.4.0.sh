@@ -1,5 +1,5 @@
 #!/bin/sh
-# Taran safe updater 0.4.0. Run locally on the NanoPi R6S, as root.
+# Taran safe updater 0.4.0, revision 2. Run locally on the NanoPi R6S, as root.
 # No downloaded scripts, global firewall flushes or kernel upgrades.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
@@ -251,9 +251,12 @@ probe_profile() {
 }
 
 runtime_ok() {
-	timeout -k 2 8 /usr/sbin/taran status > "$STATE/status.json" 2>> "$STATE/update.log" || return 1
-	[ "$(jsonfilter -i "$STATE/status.json" -e '@.runtime_ready')" = true ] &&
-		[ "$(jsonfilter -i "$STATE/status.json" -e '@.enabled_requested')" = true ]
+	# Worker, watchdog and confirm may run concurrently. Keep each snapshot
+	# private so another check cannot truncate it between the two JSON reads.
+	local status
+	status="$(timeout -k 2 8 /usr/sbin/taran status 2>> "$STATE/update.log")" || return 1
+	[ "$(printf '%s\n' "$status" | jsonfilter -e '@.runtime_ready')" = true ] &&
+		[ "$(printf '%s\n' "$status" | jsonfilter -e '@.enabled_requested')" = true ]
 }
 
 worker() {
