@@ -37,7 +37,7 @@ taran_awg_index() (
 
 taran_awg_validate_node() {
 	local value
-	[ -x "$TARAN_AWG" ] || { taran_error "$1.awg_config" awg_missing "Install taran-awg 0.5.0 before enabling AWG profiles."; return; }
+	[ -x "$TARAN_AWG" ] || { taran_error "$1.awg_config" awg_missing "Install taran-awg 0.5.1 before enabling AWG profiles."; return; }
 	config_get value "$1" awg_config
 	printf '%s\n' "$value" | "$TARAN_AWG" check >/dev/null 2>&1 || taran_error "$1.awg_config" invalid_awg "Import a valid single-peer AWG .conf; check keys, addresses and AWG parameters."
 	taran_awg_index "$1" >/dev/null || taran_error "$1" too_many_awg "At most eight ready AWG profiles are supported."

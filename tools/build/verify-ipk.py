@@ -83,13 +83,13 @@ def verify(package):
         assert name in EXPECTED, f"Unexpected package: {name}"
         expected = EXPECTED[name]
         assert metadata["Architecture"] == ("aarch64_generic" if name == "taran-awg" else "all"), metadata
-        assert metadata["Version"] == "0.5.0-r1", metadata
+        assert metadata["Version"] == "0.5.1-r1", metadata
         dependencies = {re.split(r"\s|\(", item.strip(), 1)[0]
                         for item in metadata.get("Depends", "").split(",") if item.strip()}
         assert dependencies <= expected["depends"], (name, dependencies)
         assert expected["depends"] - {"libc"} <= dependencies, (name, dependencies)
         if name == "luci-app-taran":
-            assert "taran-core (>= 0.5.0-r1)" in metadata["Depends"], metadata
+            assert "taran-core (>= 0.5.1-r1)" in metadata["Depends"], metadata
         scripts = {}
         for entry in entries.values():
             assert not entry.issym() and not entry.islnk(), entry.name

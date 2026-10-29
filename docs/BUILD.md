@@ -1,7 +1,7 @@
 # Сборка Taran
 
 Сборка выполняется в Linux с OpenWrt SDK 24.10.2, rockchip/armv8.
-Core и LuCI имеют архитектуру `all`; `taran-awg 0.5.0` содержит статический
+Core и LuCI имеют архитектуру `all`; `taran-awg 0.5.1` содержит статический
 Linux ARM64-бинарник (`aarch64_generic`). Модули ядра не собираются.
 Совместимость kmod обычного OpenWrt с FriendlyWrt 6.1.118 не предполагается.
 

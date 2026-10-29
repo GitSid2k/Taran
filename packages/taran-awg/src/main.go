@@ -20,7 +20,7 @@ func main() {
 		runtime.GOMAXPROCS(2)
 	}
 	if command == "version" {
-		fmt.Println("Taran 0.5.0 / amneziawg-go v3.1.20260828")
+		fmt.Println("Taran 0.5.1 / amneziawg-go v3.1.20260828")
 		return
 	}
 	if command == "cleanup" {

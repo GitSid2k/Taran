@@ -18,13 +18,13 @@ import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
 VERSION = os.environ.get('TARAN_TEST_UPDATE_VERSION', '0.4.0')
-assert VERSION in ('0.4.0', '0.5.0')
+assert VERSION in ('0.4.0', '0.5.0', '0.5.1')
 SOURCE = PROJECT / f'tools/router/taran-safe-update-{VERSION}.sh'
 PINS = {name: digest for digest, name in re.findall(r'^([a-f0-9]{64})  (taran-core|taran-awg|luci-app-taran)_', SOURCE.read_text(), re.M)}
 assert len(PINS) == 3
 
 def package_file(name):
-    arch = 'aarch64_generic' if VERSION == '0.5.0' and name == 'taran-awg' else 'all'
+    arch = 'aarch64_generic' if VERSION != '0.4.0' and name == 'taran-awg' else 'all'
     return f'{name}_{VERSION}-r1_{arch}.ipk'
 
 DOUBLE = r'''#!/usr/bin/python3
@@ -136,7 +136,7 @@ class Updater(unittest.TestCase):
         for name in ('id','df','ubus','uci','opkg','jsonfilter','ip','nft','sing-box','sync'):
             self.executable('bin/'+name, DOUBLE)
         for name in ('taran',): self.executable('usr/sbin/'+name, DOUBLE)
-        if VERSION=='0.5.0': self.executable('usr/libexec/taran-amneziawg-go', DOUBLE)
+        if VERSION!='0.4.0': self.executable('usr/libexec/taran-amneziawg-go', DOUBLE)
         for name in ('passwall2','rpcd'): self.executable('etc/init.d/'+name, DOUBLE)
         self.executable('etc/rc.common', '#!/bin/sh\n. "$1"\ncase "$2" in enable|disable) exit 0 ;; *) "$2" ;; esac\n')
         (self.root/'lib/functions.sh').write_text('''
@@ -330,7 +330,7 @@ config_foreach() { :; }
         self.start(); self.wait(lambda:self.value('phase')=='awaiting-lan-confirmation')
         (self.root/'lose-runtime').touch(); self.rolled_back()
 
-    @unittest.skipUnless(VERSION=='0.5.0', 'AWG was introduced in 0.5.0')
+    @unittest.skipUnless(VERSION!='0.4.0', 'AWG was introduced in 0.5.0')
     def test_core_stop_failure_still_cleans_awg_before_passwall(self):
         self.start('core-stop-failure'); self.wait(lambda:self.value('phase')=='awaiting-lan-confirmation')
         self.assertEqual(self.command('rollback').returncode,0)

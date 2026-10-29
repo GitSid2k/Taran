@@ -57,8 +57,48 @@ func TestImportRoundtrip(t *testing.T) {
 			t.Fatalf("vpn roundtrip: %v", e)
 		}
 	}
-	if _, e = importProfile(vpnKey([]byte(conf), true)); e != nil {
-		t.Fatal(e)
+	for _, compressed := range []bool{true, false} {
+		if _, e = importProfile(vpnKey([]byte(conf), compressed)); e != nil {
+			t.Fatal(e)
+		}
+	}
+}
+
+func TestNativeBooleanExports(t *testing.T) {
+	conf := fixture(t)
+	for _, field := range []string{"RandomTrailers", "DisableCookies"} {
+		original := field + " = true"
+		if field == "DisableCookies" {
+			original = field + " = false"
+		}
+		for _, tc := range []struct{ input, canonical string }{
+			{"on", "true"}, {"ON", "true"}, {"On", "true"}, {"true", "true"}, {"1", "true"},
+			{"off", "false"}, {"OFF", "false"}, {"Off", "false"}, {"false", "false"}, {"0", "false"},
+		} {
+			t.Run(field+"/"+tc.input, func(t *testing.T) {
+				raw := strings.Replace(conf, original, field+" = "+tc.input, 1)
+				for _, input := range []string{raw, vpnKey([]byte(raw), false), vpnKey([]byte(raw), true)} {
+					p, err := importProfile(input)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if p.Interface[field] != tc.canonical || !strings.Contains(p.canonical(), field+" = "+tc.canonical+"\n") ||
+						!strings.Contains(p.uapi("192.0.2.1:51820"), uapiNames[field]+"="+tc.canonical+"\n") {
+						t.Fatal("boolean was not normalized for storage and device")
+					}
+					saved := "taran-awg:" + base64.StdEncoding.EncodeToString([]byte(p.canonical()))
+					if _, err := parseConf(saved); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+		}
+		for _, value := range []string{"yes", "no", "2", "-1", "on secret"} {
+			_, err := parseConf(strings.Replace(conf, original, field+" = "+value, 1))
+			if err == nil || strings.Contains(err.Error(), "secret") {
+				t.Fatal("invalid boolean accepted or input exposed")
+			}
+		}
 	}
 }
 func TestRejectUnsafeConfiguration(t *testing.T) {

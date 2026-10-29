@@ -292,7 +292,14 @@ func parseConf(raw string) (*profile, error) {
 				return nil, bad(k)
 			}
 		case k == "RandomTrailers" || k == "DisableCookies":
-			if v != "true" && v != "false" && v != "0" && v != "1" {
+			// awg-tools exports on/off; the Go device's UAPI expects true/false.
+			// Normalize before saving as well as before passing to the device.
+			switch strings.ToLower(v) {
+			case "on", "true", "1":
+				p.Interface[k] = "true"
+			case "off", "false", "0":
+				p.Interface[k] = "false"
+			default:
 				return nil, bad(k)
 			}
 		default:

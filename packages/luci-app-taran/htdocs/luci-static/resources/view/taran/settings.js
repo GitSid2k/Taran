@@ -6,7 +6,7 @@
 'require taran.validation as validation';
 'require taran.share as share';
 
-var importAwg = rpc.declare({ object: 'taran', method: 'import_awg', params: ['input'] });
+var importAwg = rpc.declare({ object: 'taran', method: 'import_awg', params: ['input'], expect: { '': {} }, reject: true });
 
 function endpointReadonly(node, awg) {
 	if (!node) return;
@@ -39,6 +39,7 @@ function renderKeyImport(section, sectionId) {
 		'placeholder': 'vless://… / hysteria2://… / vpn://…'
 	});
 	var failure = function(message) {
+		input.disabled = false;
 		input.setAttribute('aria-invalid', 'true'); feedback.textContent = message; input.focus();
 	};
 	var apply = function(parsed) {
@@ -62,8 +63,13 @@ function renderKeyImport(section, sectionId) {
 		feedback.textContent = _('Проверка конфигурации AWG…');
 		return importAwg(value).then(function(result) {
 			if (!result || !result.ok) { failure(result && result.error || _('Не удалось разобрать AWG. Экспортируйте клиентский файл .conf из Amnezia.')); return; }
-			apply(result);
-		}).catch(function() { failure(_('Проверка AWG недоступна. Установите пакет taran-awg 0.5.0 и повторите импорт.')); })
+			try { apply(result); }
+			catch (e) { failure(_('AWG проверен, но заполнить форму не удалось. Закройте её без сохранения, обновите страницу и повторите импорт.')); }
+		}, function() {
+			// A failed LuCI session/RPC call does not mean the AWG package is missing.
+			// Never echo transport exceptions: they may contain the submitted key.
+			failure(_('LuCI не удалось вызвать проверку AWG. Выйдите из LuCI и войдите снова, затем повторите импорт. Если ошибка повторяется, перезапустите rpcd по SSH.'));
+		})
 		.finally(function() { busy = false; input.disabled = false; });
 	};
 	var fill = function() {
