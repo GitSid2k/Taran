@@ -1,0 +1,10 @@
+{
+  "version": "1.14.1",
+  "package_version": "1.14.1-r1",
+  "upstream_url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.1/sing-box_1.14.1_openwrt_aarch64_cortex-a53.ipk",
+  "upstream_sha256": "706e127fe7606be746fc2e245cb396d99768afdd6921509647f2915263b07b77",
+  "binary_sha256": "0be5d1228b7769bfb46a0a453822d2c104b6928d2d071a5104a315f4c408fb01",
+  "source_url": "https://github.com/SagerNet/sing-box/archive/refs/tags/v1.14.1.tar.gz",
+  "source_sha256": "1ea41f7d06b0017fe3d3ba7ee30959048aa0ddde31cb0165dab9257edf673321",
+  "note": "Only the unchanged upstream musl ARM64 executable and license are repackaged; no upstream init service or example configuration."
+}

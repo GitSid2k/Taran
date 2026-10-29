@@ -45,6 +45,13 @@ EXPECTED = {
         },
     },
 }
+RUNTIME = {
+    "depends": {"libc", "ca-bundle"},
+    "files": {"usr/bin/sing-box": 0o755, **{
+        f"usr/share/licenses/taran-sing-box/{name}": 0o644
+        for name in ("LICENSE", "COPYING", "SOURCE.txt")
+    }},
+}
 
 
 def normalized(name):
@@ -69,7 +76,7 @@ def fields(text):
                 if ": " in line and not line.startswith((" ", "\t")))
 
 
-def verify(package):
+def verify(package, architecture="aarch64_generic"):
     with tarfile.open(package, "r:*") as outer:
         entries = members(outer)
         assert set(entries) - {"."} == {"debian-binary", "control.tar.gz", "data.tar.gz"}
@@ -80,10 +87,13 @@ def verify(package):
         entries = members(control)
         metadata = fields(control.extractfile(entries["control"]).read().decode())
         name = metadata["Package"]
-        assert name in EXPECTED, f"Unexpected package: {name}"
-        expected = EXPECTED[name]
-        assert metadata["Architecture"] == ("aarch64_generic" if name == "taran-awg" else "all"), metadata
-        assert metadata["Version"] == "0.5.1-r1", metadata
+        assert name in EXPECTED or name == "taran-sing-box", f"Unexpected package: {name}"
+        expected = RUNTIME if name == "taran-sing-box" else EXPECTED[name]
+        assert metadata["Architecture"] == (architecture if name in ("taran-awg", "taran-sing-box") else "all"), metadata
+        assert metadata["Version"] == ("1.14.1-r1" if name == "taran-sing-box" else "0.5.1-r1"), metadata
+        if name == "taran-sing-box":
+            assert metadata.get("Provides") == "sing-box", metadata
+            assert metadata.get("Conflicts") == "sing-box", metadata
         dependencies = {re.split(r"\s|\(", item.strip(), 1)[0]
                         for item in metadata.get("Depends", "").split(",") if item.strip()}
         assert dependencies <= expected["depends"], (name, dependencies)
@@ -112,7 +122,9 @@ def verify(package):
             assert entry.uid == 0 and entry.gid == 0, f"Unexpected owner: {path}"
             if entry.isfile():
                 content = data.extractfile(entry).read()
-                if path == "usr/libexec/taran-amneziawg-go":
+                if path == "usr/bin/sing-box":
+                    assert hashlib.sha256(content).hexdigest() == "0be5d1228b7769bfb46a0a453822d2c104b6928d2d071a5104a315f4c408fb01", "Upstream runtime binary changed"
+                if path in ("usr/libexec/taran-amneziawg-go", "usr/bin/sing-box"):
                     # ELF64 little endian, AArch64 (EM_AARCH64=183). Static Go
                     # binaries must have no PT_INTERP / PT_DYNAMIC segments.
                     import struct
@@ -130,6 +142,9 @@ def verify(package):
         # LuCI may install its standard uci-defaults cache invalidation hook.
         extras = set(payload) - set(expected["files"])
         assert all(path.startswith("etc/uci-defaults/") for path in extras), (name, extras)
+        if name == "taran-sing-box":
+            assert not extras, extras
+            assert not any(key.endswith("-pkg") or key == "conffiles" for key in scripts), scripts
         for path, mode in expected["files"].items():
             assert path in entries, f"Missing {path}"
             assert entries[path].mode & 0o777 == mode, (path, payload[path])
@@ -150,15 +165,19 @@ def verify(package):
 
 def main():
     directory = Path(sys.argv[1]).resolve()
+    architecture = sys.argv[2] if len(sys.argv) > 2 else "aarch64_generic"
+    assert architecture in ("aarch64_generic", "aarch64_cortex-a53"), architecture
+    include_runtime = len(sys.argv) > 3 and sys.argv[3] == "1"
     packages = sorted(directory.glob("*.ipk"))
-    assert len(packages) == 3, f"Expected 3 packages, found {len(packages)}"
-    reports = [verify(package) for package in packages]
-    assert {r["control"]["Package"] for r in reports} == set(EXPECTED)
+    count = 4 if include_runtime else 3
+    assert len(packages) == count, f"Expected {count} packages, found {len(packages)}"
+    reports = [verify(package, architecture) for package in packages]
+    assert {r["control"]["Package"] for r in reports} == set(EXPECTED) | ({"taran-sing-box"} if include_runtime else set())
     (directory / "package-audit.json").write_text(
         json.dumps(reports, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (directory / "SHA256SUMS").write_text(
         "".join(f'{r["sha256"]}  {r["file"]}\n' for r in reports), encoding="ascii")
-    print("Verified 3 IPK packages: metadata, dependencies, file modes, payload and disabled default.")
+    print(f"Verified {count} IPK packages: metadata, dependencies, file modes, payload and disabled default.")
 
 
 if __name__ == "__main__":

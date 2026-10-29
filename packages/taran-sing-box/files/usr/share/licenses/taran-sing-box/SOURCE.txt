@@ -1,0 +1,19 @@
+This package redistributes the unmodified official sing-box 1.14.1 musl ARM64
+binary from SagerNet. Taran is an independent project, not an official
+SagerNet distribution. Only the packaging is changed: no upstream service,
+sample configuration, example listener or kernel dependency is installed.
+
+Upstream release and binary package:
+https://github.com/SagerNet/sing-box/releases/tag/v1.14.1
+https://github.com/SagerNet/sing-box/releases/download/v1.14.1/sing-box_1.14.1_openwrt_aarch64_cortex-a53.ipk
+SHA256: 706e127fe7606be746fc2e245cb396d99768afdd6921509647f2915263b07b77
+
+Corresponding source and upstream build instructions:
+https://github.com/SagerNet/sing-box/tree/v1.14.1
+https://github.com/SagerNet/sing-box/archive/refs/tags/v1.14.1.tar.gz
+The GL-MT6000 distribution ZIP includes this source archive under source/.
+Pinned dependency versions and release build configuration are in the upstream
+source (go.mod, go.sum, .github/ and .goreleaser*).
+
+Taran packaging source:
+https://github.com/GitSid2k/Taran/tree/main/packages/taran-sing-box

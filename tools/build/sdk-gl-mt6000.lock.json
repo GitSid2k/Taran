@@ -1,0 +1,15 @@
+{
+  "openwrt_version": "24.10.4",
+  "target": "mediatek/filogic",
+  "package_format": "ipk",
+  "package_arch": "aarch64_cortex-a53",
+  "include_sing_box": true,
+  "sdk_file": "openwrt-sdk-24.10.4-mediatek-filogic_gcc-13.3.0_musl.Linux-x86_64.tar.zst",
+  "sdk_url": "https://downloads.openwrt.org/releases/24.10.4/targets/mediatek/filogic/openwrt-sdk-24.10.4-mediatek-filogic_gcc-13.3.0_musl.Linux-x86_64.tar.zst",
+  "sdk_sha256": "b9762b8e1c8e114b0e6a252b98e94e6e4a1d2496beb9f6044c26227a8d78dee0",
+  "feeds": [
+    { "name": "base", "url": "https://github.com/openwrt/openwrt.git", "ref": "v24.10.4", "kind": "tag" },
+    { "name": "packages", "url": "https://github.com/openwrt/packages.git", "ref": "f1470815f41fe199bfdafe9a91ad115bc2e91203", "kind": "commit" },
+    { "name": "luci", "url": "https://github.com/openwrt/luci.git", "ref": "75e41cba5160281b2d1dca922719efef29f7ffd8", "kind": "commit" }
+  ]
+}

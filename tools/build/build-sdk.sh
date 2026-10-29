@@ -5,8 +5,9 @@ export LC_ALL=C
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 
-project="$(realpath "${1:?Usage: build-sdk.sh PROJECT_PATH [WORK_PATH]}")"
+project="$(realpath "${1:?Usage: build-sdk.sh PROJECT_PATH [WORK_PATH] [SDK_LOCK]}")"
 work="$(realpath -m "${2:-$HOME/work/taran}")"
+lock="$(realpath "${3:-$project/tools/build/sdk.lock.json}")"
 if [ "$(id -u)" = 0 ]; then
 	echo "Build as an unprivileged Linux user, not root." >&2
 	exit 1
@@ -14,16 +15,22 @@ fi
 case "$work" in
 	/mnt/*|*" "*) echo "Use a Linux filesystem path without spaces for WORK_PATH." >&2; exit 1 ;;
 esac
-test -f "$project/tools/build/sdk.lock.json"
+test -f "$lock"
 mkdir -p "$work"
 exec 9>"$work/build.lock"
 flock -n 9 || { echo "Another Taran build is using $work." >&2; exit 1; }
 
-lock="$project/tools/build/sdk.lock.json"
 read_lock() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$lock" "$1"; }
 sdk_file="$(read_lock sdk_file)"
 sdk_url="$(read_lock sdk_url)"
 sdk_hash="$(read_lock sdk_sha256)"
+package_format="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("package_format", "ipk"))' "$lock")"
+package_arch="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("package_arch", "aarch64_generic"))' "$lock")"
+[ "$package_format" = ipk ] || { echo 'This build script currently supports IPK SDKs only.' >&2; exit 1; }
+target_id="openwrt-$(read_lock openwrt_version)-$(read_lock target | tr / -)"
+package_names=(taran-core taran-awg luci-app-taran)
+include_sing_box="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("include_sing_box", False)))' "$lock")"
+[ "$include_sing_box" = 0 ] || package_names+=(taran-sing-box)
 sdk="$work/${sdk_file%.tar.zst}"
 download="$project/build/downloads/$sdk_file"
 mkdir -p "$project/build/downloads" "$project/build/logs"
@@ -60,7 +67,7 @@ PY
 cd "$sdk"
 awg_go="$(bash "$project/tools/build/prepare-go.sh" "$project" "$work")"
 ./scripts/feeds update -a
-./scripts/feeds install -p taran taran-core taran-awg luci-app-taran
+./scripts/feeds install -p taran "${package_names[@]}"
 # Keep the SDK's fixed target; select only the requested packages and dependencies.
 cat > .config <<'EOF'
 CONFIG_ALL=n
@@ -71,21 +78,23 @@ CONFIG_PACKAGE_taran-core=m
 CONFIG_PACKAGE_taran-awg=m
 CONFIG_PACKAGE_luci-app-taran=m
 EOF
+[ "$include_sing_box" = 0 ] || printf '%s\n' 'CONFIG_PACKAGE_taran-sing-box=m' >> .config
 make defconfig
 jobs="${TARAN_BUILD_JOBS:-4}"
 case "$jobs" in ''|*[!0-9]*) echo "Invalid TARAN_BUILD_JOBS" >&2; exit 1 ;; esac
 [ "$jobs" -ge 1 ] && [ "$jobs" -le 64 ]
-for package in taran-core taran-awg luci-app-taran; do
+for package in "${package_names[@]}"; do
 	make "package/$package/clean" V=s
 	make -j"$jobs" "package/$package/compile" TARAN_GO="$awg_go" V=s
 done
 
-output="$work/results/$source_hash"
+output="$work/results/$target_id/$source_hash"
 mkdir -p "$output"
-for package in taran-core taran-awg luci-app-taran; do
+for package in "${package_names[@]}"; do
 	version="$(sed -n 's/^PKG_VERSION:=//p' "$snapshot/$package/Makefile")"
 	release="$(sed -n 's/^PKG_RELEASE:=//p' "$snapshot/$package/Makefile")"
-	mapfile -t matches < <(find "$sdk/bin/packages" -type f -name "${package}_${version}-r${release}_*.ipk")
+	pattern="${package}_${version}-r${release}_*.ipk"
+	mapfile -t matches < <(find "$sdk/bin/packages" -type f -name "$pattern")
 	if [ "${#matches[@]}" -ne 1 ]; then
 		echo "Expected exactly one output for $package, got ${#matches[@]}." >&2
 		exit 1
@@ -96,6 +105,7 @@ cp .config "$output/sdk.config"
 cp feeds.conf "$output/feeds.conf"
 cp "$lock" "$output/sdk.lock.json"
 cp "$project/tools/build/awg.lock.json" "$output/awg.lock.json"
+[ "$include_sing_box" = 0 ] || cp "$project/tools/build/sing-box.lock.json" "$output/sing-box.lock.json"
 (
 	cd "$project"
 	find packages -type f -print0 | sort -z | xargs -0 sha256sum
@@ -111,11 +121,14 @@ cp "$project/tools/build/awg.lock.json" "$output/awg.lock.json"
 	uname -a
 	cat /etc/os-release
 } > "$output/build-environment.txt"
-python3 "$project/tools/build/verify-ipk.py" "$output"
-published="$project/artifacts/openwrt-24.10.2-rockchip-armv8/$source_hash"
+verify_packages() {
+	python3 "$project/tools/build/verify-ipk.py" "$1" "$package_arch" "$include_sing_box"
+}
+verify_packages "$output"
+published="$project/artifacts/$target_id/$source_hash"
 mkdir -p "$published"
 # Export ordinary files without POSIX metadata operations on Windows DrvFS.
 # Permissions inside the IPK archives have already been verified.
 cp "$output/"* "$published/"
-python3 "$project/tools/build/verify-ipk.py" "$published"
+verify_packages "$published"
 printf '\nBuild output: %s\n' "$published"

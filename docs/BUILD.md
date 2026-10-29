@@ -1,14 +1,18 @@
 # Сборка Taran
 
-Сборка выполняется в Linux с OpenWrt SDK 24.10.2, rockchip/armv8.
+Сборка выполняется в Linux. Для R6S используется SDK 24.10.2 rockchip/armv8;
+для GL-MT6000 — SDK 24.10.4 mediatek/filogic.
 Core и LuCI имеют архитектуру `all`; `taran-awg 0.5.1` содержит статический
-Linux ARM64-бинарник (`aarch64_generic`). Модули ядра не собираются.
+Linux ARM64-бинарник (`aarch64_generic` для R6S, `aarch64_cortex-a53` для GL-MT6000).
+Модули ядра не собираются.
 Совместимость kmod обычного OpenWrt с FriendlyWrt 6.1.118 не предполагается.
 
 ## Подготовленное окружение Windows
 
 ```powershell
 .\tools\windows\build.ps1
+# GL-MT6000, OpenWrt 24.10.4:
+.\tools\windows\build.ps1 -Target gl-mt6000
 ```
 
 Сценарий запускает Ubuntu TaranBuild под пользователем taranbuild,
@@ -17,6 +21,7 @@ taran-core, taran-awg и luci-app-taran. Конфигурация SDK, hashes и
 аудит IPK и сведения о среде сохраняются рядом с пакетами.
 
 Результат: artifacts/openwrt-24.10.2-rockchip-armv8/<source hash>/.
+Для GL-MT6000: artifacts/openwrt-24.10.4-mediatek-filogic/<source hash>/.
 Журнал: build/logs/sdk-build-*.log.
 Linux-среда расположена в build/wsl/ext4.vhdx: это зарегистрированный
 дистрибутив WSL, её нельзя удалять как обычный кеш.
@@ -28,6 +33,8 @@ Linux-среда расположена в build/wsl/ext4.vhdx: это заре�
 
 ```sh
 bash tools/build/build-sdk.sh "$PWD" "$HOME/work/taran"
+# GL-MT6000:
+bash tools/build/build-sdk.sh "$PWD" "$HOME/work/taran" "$PWD/tools/build/sdk-gl-mt6000.lock.json"
 ```
 
 Рабочая папка SDK должна быть на Linux filesystem, без пробелов в пути.
@@ -36,6 +43,23 @@ bash tools/build/build-sdk.sh "$PWD" "$HOME/work/taran"
 tools/build/awg.lock.json и packages/taran-awg/src/go.mod/go.sum.
 Адаптер собирается с CGO_ENABLED=0, GOOS=linux, GOARCH=arm64.
 Сценарий не собирает и не публикует sing-box или kmod для R6S.
+Профиль GL-MT6000 дополнительно собирает `taran-sing-box`: переупаковку
+неизменённого официального статического musl ARM64 ELF 1.14.1 с лицензией,
+без init-службы и сетевой конфигурации. Исходный IPK, ELF и исходный архив
+закреплены в `tools/build/sing-box.lock.json`; SDK запрещено повторно strip-овать
+этот ELF. Аудит откажет при несовпадении с исходным бинарником.
+
+Архив GL-MT6000 собирается из зафиксированных в Git исходников после проверки
+IPK и SHA256, закреплённых в установщике. Архив исходников sing-box скачивается
+по `source_url` из `tools/build/sing-box.lock.json`; его SHA256 проверяет сборщик:
+
+```sh
+python3 tools/build/bundle-mt6000.py /path/to/built-ipk /path/to/sing-box-1.14.1-source.tar.gz
+```
+
+Команда включает исходники Taran из текущего коммита и исходный архив sing-box,
+создаёт ZIP, проверяет его содержимое и записывает внешний `.sha256`.
+Повторная запись существующего комплекта запрещена.
 
 ## Ручное подключение feed
 
