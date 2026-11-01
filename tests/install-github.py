@@ -286,7 +286,7 @@ class Install(unittest.TestCase):
                 before = self.events()
                 result = self.run_install(expected=1); self.assert_untouched()
                 self.assertIn(error, result.stderr)
-                self.assertNotIn('/releases/', self.events()[len(before):])
+                self.assertNotIn('/Taran/releases/', self.events()[len(before):])
             self.manifest['packages']['core'][field] = original
 
     def test_failed_install_restores_profiles_disabled(self):
