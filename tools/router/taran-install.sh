@@ -24,7 +24,10 @@ done
 
 installed() { opkg status "$1" 2>/dev/null | grep -q '^Status: install .* installed$'; }
 version() { opkg status "$1" 2>/dev/null | awk '/^Version: / {print $2; exit}'; }
-valid_version() { printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$'; }
+valid_version() {
+	case "$1" in ''|*[!0-9.r-]*) return 1 ;; esac
+	printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$'
+}
 jget() { jsonfilter -i "$WORK/manifest.json" -e "$1" 2>/dev/null; }
 pkg() { jget "@.packages.$1.$2"; }
 disabled() {
@@ -107,7 +110,9 @@ metadata() {
 	valid_version "$VERSION" || fail 'Invalid package version in manifest.'
 	case "$ARCH" in all|aarch64_generic|aarch64_cortex-a53) ;; *) fail 'Unsupported manifest architecture.' ;; esac
 	[ "$FILE" = "${NAME}_${VERSION}_${ARCH}.ipk" ] || fail 'Invalid package filename in manifest.'
+	case "$TAG" in ''|*[!a-zA-Z0-9.-]*) fail 'Invalid release tag in manifest.' ;; esac
 	printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?$' || fail 'Invalid release tag in manifest.'
+	[ "${#HASH}" -eq 64 ] || fail 'Invalid package hash in manifest.'
 	printf '%s\n' "$HASH" | grep -Eq '^[a-f0-9]{64}$' || fail 'Invalid package hash in manifest.'
 	case "$SIZE" in ''|*[!0-9]*) fail 'Invalid package size in manifest.' ;; esac
 	[ "${#SIZE}" -le 8 ] && [ "$SIZE" -gt 0 ] && [ "$SIZE" -le 67108864 ] || fail 'Package exceeds size limit.'

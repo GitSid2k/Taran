@@ -275,6 +275,19 @@ class Install(unittest.TestCase):
     def test_metadata_and_unknown_dependencies_fail_before_install(self):
         self.make_packages(bad_metadata=True); self.run_install(expected=1); self.assert_untouched()
         self.make_packages(extra_dep=True); self.run_install(expected=1); self.assert_untouched()
+        self.make_packages()
+        for field, value, error in [('version', '0.5.3-r1\n../../invalid', 'Invalid package version'),
+                                    ('release', 'v0.5.3\n../../invalid', 'Invalid release tag'),
+                                    ('sha256', 'a' * 64 + '\ninvalid', 'Invalid package hash')]:
+            original = self.manifest['packages']['core'][field]
+            self.manifest['packages']['core'][field] = value
+            (self.root / 'manifest.json').write_text(json.dumps(self.manifest))
+            with self.subTest(field=field):
+                before = self.events()
+                result = self.run_install(expected=1); self.assert_untouched()
+                self.assertIn(error, result.stderr)
+                self.assertNotIn('/releases/', self.events()[len(before):])
+            self.manifest['packages']['core'][field] = original
 
     def test_failed_install_restores_profiles_disabled(self):
         self.run_install(mode='install-failure', expected=1); self.assert_preserved_disabled()

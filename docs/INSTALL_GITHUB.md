@@ -105,7 +105,7 @@ opkg update && opkg install curl ca-bundle
     --header 'X-GitHub-Api-Version: 2022-11-28' \
     'https://api.github.com/repos/GitSid2k/Taran/contents/tools/router/taran-install.sh?ref=v0.5.3-installer.1' \
     --output "$taran_boot/taran-install.sh" || exit 1
-  printf '%s  %s\n' '7441c8bd5c5ef2aa23a093f7a06d25875ac2ac8303cfcb27defc442572c97f96' "$taran_boot/taran-install.sh" | sha256sum -c - || exit 1
+  printf '%s  %s\n' '7a4a1f8b0b6276656f6e857e276b24f75a9b8013fcac509c73498dcb86bfb2b3' "$taran_boot/taran-install.sh" | sha256sum -c - || exit 1
   [ ! -L /root/taran-install.sh ] || exit 1
   cp "$taran_boot/taran-install.sh" /root/taran-install.sh || exit 1
   chmod 600 /root/taran-install.sh || exit 1
