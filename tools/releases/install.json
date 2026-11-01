@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "version": "0.5.3",
+  "repository": "GitSid2k/Taran",
+  "targets": {
+    "r6s": {"board": "friendlyelec,nanopi-r6s", "target": "rockchip/armv8", "firmware_series": "24.10", "tested_release": "24.10.2", "awg": "awg_r6s"},
+    "mt6000": {"board": "glinet,gl-mt6000", "target": "mediatek/filogic", "firmware_series": "24.10", "tested_release": "24.10.4", "awg": "awg_mt6000"}
+  },
+  "packages": {
+    "core": {"name": "taran-core", "version": "0.5.3-r1", "arch": "all", "release": "v0.5.3", "file": "taran-core_0.5.3-r1_all.ipk", "size": 16119, "sha256": "17269cf155c9982a78c3df6f7163048d0ea96df50ead2224a9b479becb8d8caf"},
+    "luci": {"name": "luci-app-taran", "version": "0.5.3-r1", "arch": "all", "release": "v0.5.3", "file": "luci-app-taran_0.5.3-r1_all.ipk", "size": 16130, "sha256": "a319d0cad17b36495c038201078cc173f60a6e99f05c7a259a82804fc1de3239"},
+    "awg_r6s": {"name": "taran-awg", "version": "0.5.1-r1", "arch": "aarch64_generic", "release": "v0.5.1", "file": "taran-awg_0.5.1-r1_aarch64_generic.ipk", "size": 1687148, "sha256": "eb9701638b50e66df387296a4f026ec978114168f7044b428d400b9f9f70b943"},
+    "awg_mt6000": {"name": "taran-awg", "version": "0.5.1-r1", "arch": "aarch64_cortex-a53", "release": "v0.5.1-gl-mt6000", "file": "taran-awg_0.5.1-r1_aarch64_cortex-a53.ipk", "size": 1687174, "sha256": "38592c5f5ac0dcf07705a2dc54845a39b20fe1d2723d4cd6743b7d16d9cd37e9"},
+    "runtime": {"name": "taran-sing-box", "version": "1.14.1-r1", "arch": "aarch64_cortex-a53", "release": "v0.5.1-gl-mt6000", "file": "taran-sing-box_1.14.1-r1_aarch64_cortex-a53.ipk", "size": 29627003, "sha256": "6c0cecd93f1a4e833fc7cc5e53cdf6985044569a04787da2a787e4c3d904a264"}
+  }
+}
