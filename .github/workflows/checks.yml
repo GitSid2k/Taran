@@ -18,6 +18,7 @@ jobs:
       - run: node tests/check.mjs
       - run: node --test tests/awg-import.mjs
       - run: node --test tests/luci-apply.mjs
+      - run: python3 tests/rpc-apply.py
       - run: python3 tests/install-mt6000.py
       - run: python3 tests/safe-update.py
       - run: TARAN_TEST_UPDATE_VERSION=0.5.0 python3 tests/safe-update.py

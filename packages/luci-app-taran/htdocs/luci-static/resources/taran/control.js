@@ -33,7 +33,13 @@ function errorText(code) {
 function showStatus(result) {
 	if (!panel) return;
 	var title = _('Состояние неизвестно'), message = _('Откройте страницу состояния Taran для диагностики.');
-	if (result.error_code) {
+	if (result.preparing) {
+		title = _('Подготовка подключения…');
+		message = _('Загружаются и проверяются категории. Текущая конфигурация сохраняется до окончания проверки.');
+		if (Number.isInteger(result.rule_sets_ready) && Number.isInteger(result.rule_sets_total) && result.rule_sets_total > 0)
+			message += ' ' + result.rule_sets_ready + ' / ' + result.rule_sets_total;
+	}
+	else if (result.error_code) {
 		title = _('Ошибка применения'); message = errorText(result.error_code);
 	}
 	else if (result.state === 'ready') {
@@ -65,7 +71,10 @@ return baseclass.extend({
 			if (!result || typeof result.enabled_requested !== 'boolean' ||
 				['ready', 'starting', 'stopped', 'error'].indexOf(result.state) < 0) throw new Error('Invalid Taran response');
 			showStatus(result);
-			if (result.error_code) {
+			if (result.apply_queued) {
+				ui.addNotification(null, E('p', {}, [_('Настройки сохранены. Применение запрошено; результат появится в состоянии подключения. Загрузка большого списка категорий может занять несколько минут.')]), 'info');
+			}
+			else if (result.error_code) {
 				ui.addNotification(null, E('p', {}, [_('Настройки сохранены. ') + errorText(result.error_code)]), 'error');
 			}
 			else {

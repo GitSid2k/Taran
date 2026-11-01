@@ -65,8 +65,10 @@ EOF
 }
 
 taran_prepare_rule_sets() {
-	local tag source part
+	local tag source part completed=0 total=0
 	taran_collect_rule_sets
+	for tag in $TARAN_RULE_SETS; do total=$((total + 1)); done
+	printf '0 %s\n' "$total" > "$TARAN_RUN/rule-progress"
 	[ -n "$TARAN_RULE_SETS" ] || return 0
 	[ ! -L "$TARAN_RUN/rule-sets" ] || return 1
 	mkdir -p "$TARAN_RUN/rule-sets" || return 1
@@ -74,7 +76,11 @@ taran_prepare_rule_sets() {
 	for tag in $TARAN_RULE_SETS; do
 		# Cached files are immutable while running: never change a live rule set
 		# before the complete candidate has passed sing-box check.
-		[ ! -s "$TARAN_RUN/rule-sets/$tag.srs" ] || continue
+		if [ -s "$TARAN_RUN/rule-sets/$tag.srs" ]; then
+			completed=$((completed + 1))
+			printf '%s %s\n' "$completed" "$total" > "$TARAN_RUN/rule-progress"
+			continue
+		fi
 		source="${tag%%-*}"
 		part="$(mktemp "$TARAN_RUN/rule-sets/download.XXXXXX")" || return 1
 		if ! (ulimit -f 20480; uclient-fetch -q -T 20 -Y off -O "$part" \
@@ -85,6 +91,8 @@ taran_prepare_rule_sets() {
 		fi
 		chmod 600 "$part"
 		mv "$part" "$TARAN_RUN/rule-sets/$tag.srs" || return 1
+		completed=$((completed + 1))
+		printf '%s %s\n' "$completed" "$total" > "$TARAN_RUN/rule-progress"
 	done
 }
 
@@ -95,6 +103,7 @@ taran_prepare() {
 	mkdir "$TARAN_RUN/prepare.lock" 2>/dev/null || { taran_runtime_error operation_busy; return 1; }
 	(
 		trap 'rmdir "$TARAN_RUN/prepare.lock"' EXIT
+		rm -f "$TARAN_RUN/rule-progress"
 		taran_validate > "$TARAN_RUN/validation.json" || { taran_runtime_error invalid_configuration; exit 1; }
 		taran_preflight || exit 1
 		config_load taran || exit 1

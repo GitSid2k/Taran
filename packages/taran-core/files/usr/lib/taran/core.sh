@@ -5,14 +5,14 @@ taran_header() {
 	taran_backend_supported && available=1
 	json_init
 	json_add_int schema_version 1
-	json_add_string version "0.5.1"
+	json_add_string version "0.5.3"
 	json_add_string stage "lan-tun"
 	json_add_boolean runtime_available "$available"
 }
 
 taran_count_node() { TARAN_NODE_COUNT=$((TARAN_NODE_COUNT + 1)); }
 taran_status() {
-	local loaded=0 requested=0 enabled ready=0 protected=0 network=0 autostart=0 policy=direct pid error='' state=stopped lan
+	local loaded=0 requested=0 enabled ready=0 protected=0 network=0 autostart=0 policy=direct pid error='' state=stopped lan preparing=0 done=0 total=0
 	TARAN_NODE_COUNT=0
 	if config_load taran >/dev/null 2>&1; then
 		loaded=1
@@ -50,6 +50,16 @@ taran_status() {
 		[ -z "$error" ] || state=error
 		[ "$ready" = 0 ] || state=ready
 	fi
+	if [ -d "$TARAN_RUN/prepare.lock" ]; then
+		preparing=1
+		if [ -f "$TARAN_RUN/rule-progress" ]; then
+			read -r done total < "$TARAN_RUN/rule-progress"
+			case "$done" in ''|*[!0-9]*) done=0 ;; esac
+			case "$total" in ''|*[!0-9]*) total=0 ;; esac
+			[ "${#done}" -le 4 ] || done=0
+			[ "${#total}" -le 4 ] || total=0
+		fi
+	fi
 	taran_header
 	json_add_boolean config_loaded "$loaded"
 	json_add_boolean enabled_requested "$requested"
@@ -58,6 +68,10 @@ taran_status() {
 	json_add_boolean runtime_ready "$ready"
 	json_add_boolean lan_guard_installed "$protected"
 	json_add_boolean connectivity_verified 0
+	json_add_boolean apply_queued "${TARAN_APPLY_QUEUED:-0}"
+	json_add_boolean preparing "$preparing"
+	json_add_int rule_sets_ready "$done"
+	json_add_int rule_sets_total "$total"
 	json_add_string state "$state"
 	json_add_string error_code "$error"
 	json_add_int node_count "$TARAN_NODE_COUNT"

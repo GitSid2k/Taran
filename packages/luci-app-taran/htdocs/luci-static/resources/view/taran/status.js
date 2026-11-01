@@ -34,6 +34,11 @@ function yesNo(value) { return value ? _('Да') : _('Нет'); }
 function row(label, value) { return E('tr', { 'class': 'tr' }, [E('td', { 'class': 'td' }, [label]), E('td', { 'class': 'td' }, [shown(value)])]); }
 function summary(status) {
 	var states = { stopped: _('Отключено'), starting: _('Запускается'), ready: _('Туннель запущен'), error: _('Ошибка подключения') };
+	if (status.preparing || status.apply_queued) return [
+		E('h3', {}, [_('Применение настроек…')]),
+		E('p', {}, [_('Большой список категорий может загружаться несколько минут. Дождитесь результата.')]),
+		E('p', {}, [status.rule_sets_total > 0 ? _('Подготовлено категорий: ') + status.rule_sets_ready + ' / ' + status.rule_sets_total : ''])
+	];
 	return [
 		E('h3', {}, [states[status.state] || _('Состояние неизвестно')]),
 		E('p', {}, [errors[status.error_code] || status.error_code || (status.runtime_ready

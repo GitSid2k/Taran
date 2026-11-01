@@ -16,7 +16,14 @@ case "${1:-}" in
 			status|doctor)
 				exec /usr/sbin/taran "$2"
 				;;
-			validate|start|stop|apply)
+			apply)
+				# Large category lists may take longer than rpcd's request timeout.
+				# Close every inherited RPC pipe before detaching. rc.common's
+				# procd lock serializes reloads; final errors remain in taran status.
+				/usr/sbin/taran apply </dev/null >/dev/null 2>&1 &
+				TARAN_APPLY_QUEUED=1 exec /usr/sbin/taran status
+				;;
+			validate|start|stop)
 				# A validation failure is data, not an RPC transport error.
 				/usr/sbin/taran "$2"
 				result=$?

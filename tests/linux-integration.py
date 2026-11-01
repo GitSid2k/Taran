@@ -386,9 +386,11 @@ case "$1" in prepare) taran_prepare ;; run) taran_run ;; stop) taran_teardown ;;
             for category, rules in {
                 "geosite-test-block": [{"domain": ["blocked.taran.invalid"]}],
                 "geosite-test-vless": [{"domain": ["vless.taran.invalid"]}],
+                "geosite-test-vless-more": [{"domain": ["vless-more.taran.invalid"]}],
                 "geosite-test-hy2": [{"domain": ["hy.taran.invalid"]}],
                 "geosite-test-direct": [{"domain": ["direct.taran.invalid"]}],
-                "geoip-test-net": [{"ip_cidr": ["10.200.0.3/32"]}]
+                "geoip-test-net": [{"ip_cidr": ["10.200.0.3/32"]}],
+                "geoip-test-net-more": [{"ip_cidr": ["10.200.0.4/32"]}]
             }.items():
                 source = upstream/(category + ".json")
                 source.write_text(json.dumps({"version": 3, "rules": rules}))
@@ -404,11 +406,11 @@ case "$1" in prepare) taran_prepare ;; run) taran_run ;; stop) taran_teardown ;;
             config["second"] = dict(config["primary"], protocol="hysteria2", server_port="8452")
             for name, kind, category, action, node in (
                 ("ads", "geosite", "test-block", "block", ""),
-                ("vless", "geosite", "test-vless", "proxy", "primary"),
+                ("vless", "geosite", "test-vless, geosite:test-vless-more; test-vless", "proxy", "primary"),
                 ("hy", "geosite", "test-hy2", "proxy", "second"),
                 ("same_later", "geosite", "test-hy2", "block", ""),
                 ("plain", "geosite", "test-direct", "direct", ""),
-                ("ip", "geoip", "test-net", "proxy", "second")
+                ("ip", "geoip", "test-net\ngeoip:test-net-more", "proxy", "second")
             ):
                 config[name] = {"TYPE": "rule", "enabled": "1", "kind": kind, "category": category, "action": action, "node": node}
             write_fixture(config)
@@ -427,7 +429,7 @@ case "$1" in prepare) taran_prepare ;; run) taran_run ;; stop) taran_teardown ;;
                 address = ns(client.pid, "dig", "@9.9.9.9", name, "A", "+short", "+time=2", "+tries=1", check=False)
                 if "203.0.113.7" not in address.stdout: return address
                 return ns(client.pid, "curl", "--noproxy", "*", "--resolve", name + ":18080:203.0.113.7", "-fsS", "--max-time", "4", "http://" + name + ":18080/", check=False)
-            for name, expected in (("vless", "10.200.0.3"), ("hy", "10.200.0.4"), ("direct", "10.200.0.1")):
+            for name, expected in (("vless", "10.200.0.3"), ("vless-more", "10.200.0.3"), ("hy", "10.200.0.4"), ("direct", "10.200.0.1")):
                 result = site(name + ".taran.invalid")
                 assert result.stdout.strip() == expected, (name, result.stdout, result.stderr, (work/"runtime/backend.log").read_text())
                 packets = [json.loads(line) for line in (work/"dns-packets.jsonl").read_text().splitlines()]
@@ -439,6 +441,7 @@ case "$1" in prepare) taran_prepare ;; run) taran_run ;; stop) taran_teardown ;;
             assert "203.0.113.7" not in site("blocked.taran.invalid").stdout, "Blocked geosite DNS returned an address"
             assert ns(client.pid, "curl", "--noproxy", "*", "--resolve", "blocked.taran.invalid:18080:203.0.113.7", "-fsS", "--max-time", "3", "http://blocked.taran.invalid:18080/", check=False).returncode != 0, "Blocked geosite escaped via cached/custom DNS"
             assert fetch("http://10.200.0.3:18080/").stdout == "10.200.0.4", "GeoIP did not choose Hysteria2"
+            assert fetch("http://10.200.0.4:18080/").stdout == "10.200.0.4", "Second category in GeoIP group did not choose Hysteria2"
             assert fetch().stdout == "10.200.0.1", "Default direct did not use router WAN"
             saved = (work/"runtime/config.json").read_bytes()
             config["broken"] = {"TYPE": "rule", "enabled": "1", "kind": "geosite", "category": "test-missing", "action": "block"}

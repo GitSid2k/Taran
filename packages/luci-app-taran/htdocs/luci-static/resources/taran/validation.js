@@ -47,12 +47,27 @@ return baseclass.extend({
 		return !!value && value.length <= 15 && /^[A-Za-z0-9_.:-]+$/.test(value) && value !== 'lo' && value !== 'taran0'
 			? true : _('Укажите устройство LAN, например br-lan: до 15 символов; lo и taran0 использовать нельзя.');
 	},
+	categories: function(value, kind) {
+		var text = Array.isArray(value) ? value.join('\n') : String(value || '');
+		if (text.length > 98304) return { values: [], error: _('Список слишком большой: максимум 96 КиБ.') };
+		var values = [], seen = Object.create(null), tokens = text.split(/[\s,;]+/).filter(Boolean);
+		for (var i = 0; i < tokens.length; i++) {
+			var item = tokens[i].toLowerCase();
+			if (item.indexOf(kind + ':') === 0) item = item.slice(kind.length + 1);
+			if (!/^[a-z0-9][a-z0-9@!_-]{0,79}$/.test(item))
+				return { values: [], error: _('Неверная категория №') + (i + 1) + _('. Укажите имя категории или префикс выбранного типа. Домены, IP-адреса и ссылки сюда не подходят.') };
+			if (!seen[item]) { seen[item] = true; values.push(item); }
+		}
+		if (values.length > 1024) return { values: [], error: _('В одном правиле допускается до 1024 разных категорий.') };
+		return { values: values, error: null };
+	},
 	rule: function(v, profiles) {
 		var errors = {};
 		if (v.enabled !== '1') return errors;
 		if (!['geosite', 'geoip'].includes(v.kind || 'geosite')) errors.kind = _('Выберите geosite или geoip.');
-		if (!/^[a-z0-9][a-z0-9@!_-]{0,79}$/.test(v.category || ''))
-			errors.category = _('Категория строчными буквами: youtube, category-ads-all, ru. Без префикса geosite: или geoip:.');
+		var categories = this.categories(v.category, v.kind || 'geosite');
+		if (categories.error || !categories.values.length)
+			errors.category = categories.error || _('Добавьте хотя бы одну категорию: youtube, category-ads-all или ru.');
 		if (!['direct', 'block', 'proxy'].includes(v.action || 'direct')) errors.action = _('Выберите действие правила.');
 		if (v.action === 'proxy') {
 			var result = this.active('1', v.node, profiles);

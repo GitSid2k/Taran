@@ -254,12 +254,12 @@ return view.extend({
 		o = field('transport', form.Value, 'down_mbps', _('Приём, Мбит/с'), 'hysteria2');
 		o.description = _('Пустые поля скорости используют управление перегрузкой по умолчанию.');
 		s = m.section(form.GridSection, 'rule', _('Правила geosite / geoip'),
-			_('Работают в режиме «По правилам», сверху вниз до первого совпадения. Изменяйте порядок строк. Нужные наборы SagerNet загружаются через WAN при применении и хранятся до перезагрузки. Ошибка загрузки сохраняет работающую конфигурацию.'));
+			_('Работают в режиме «По правилам», сверху вниз до первого совпадения. В каждом правиле можно указать список категорий с общим действием. Всего — до 1024 разных наборов во включённых правилах. Наборы SagerNet загружаются через WAN при применении и хранятся до перезагрузки. Ошибка загрузки сохраняет работающую конфигурацию.'));
 		s.anonymous = true; s.addremove = true; s.sortable = true;
 		s.addbtntitle = _('Добавить правило');
 		s.addModalOptions = function(modal) {
 			modal.children.forEach(function(item) {
-				if (item.option === 'category') item.description = _('Примеры geosite: youtube, telegram, category-ads-all. Примеры geoip: ru, us. Только имя категории из SagerNet, без префикса.');
+				if (item.option === 'category') item.description = _('Вставьте список: по одной категории в строке, через запятую, точку с запятой или пробел. До 1024 разных категорий; повторы удаляются. Допустим префикс выбранного типа: geosite:youtube или geoip:ru. Совпадение с любой категорией применяет общее действие этого правила. Первый запуск большого списка может занять несколько минут.');
 				if (item.option === 'node') item.description = _('Выберите готовый VLESS, Hysteria2 или AmneziaWG. При удалении профиля замените его во всех включённых правилах.');
 			});
 		};
@@ -269,8 +269,25 @@ return view.extend({
 		o = ruleField(form.Flag, 'enabled', _('Включено')); o.default = '0'; o.rmempty = false; o.editable = true;
 		o = ruleField(form.ListValue, 'kind', _('Тип'));
 		o.value('geosite', _('geosite — домены')); o.value('geoip', _('geoip — IP назначения')); o.default = 'geosite'; o.rmempty = false;
-		o = ruleField(form.Value, 'category', _('Категория'));
-		o.placeholder = 'youtube'; o.rmempty = true;
+		o = ruleField(form.TextValue, 'category', _('Категории'));
+		o.placeholder = 'youtube\ntelegram\ncategory-ads-all'; o.rows = 12; o.monospace = true; o.rmempty = true;
+		o.cfgvalue = function(section) {
+			var value = uci.get('taran', section, 'category') || '';
+			var parsed = validation.categories(value, uci.get('taran', section, 'kind') || 'geosite');
+			return parsed.error ? (Array.isArray(value) ? value.join('\n') : value) : parsed.values.join('\n');
+		};
+		o.write = function(section, value) {
+			var kind = this.section.formvalue(section, 'kind') || uci.get('taran', section, 'kind') || 'geosite';
+			var parsed = validation.categories(value, kind);
+			// Preserve incomplete disabled drafts; enabled rules have already validated.
+			uci.set('taran', section, 'category', parsed.error ? value : parsed.values.join(' '));
+		};
+		o.textvalue = function(section) {
+			var parsed = validation.categories(uci.get('taran', section, 'category'), uci.get('taran', section, 'kind') || 'geosite');
+			if (parsed.error) return _('Проверьте список категорий');
+			var shown = parsed.values.slice(0, 3).join(', ');
+			return '%h'.format(shown || '—') + (parsed.values.length > 3 ? ' … (' + parsed.values.length + ')' : '');
+		};
 		o = ruleField(form.ListValue, 'action', _('Действие'));
 		o.value('direct', _('Директ')); o.value('block', _('Блокировать')); o.value('proxy', _('Через профиль'));
 		o.default = 'direct'; o.rmempty = false;

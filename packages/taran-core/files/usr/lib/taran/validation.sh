@@ -37,16 +37,30 @@ taran_profile_reference() {
 	[ "$ready" = 1 ] || taran_error "$field" disabled_node "The selected profile must be enabled."
 }
 
-taran_category_valid() {
-	[ -n "$1" ] && [ "${#1}" -le 80 ] || return 1
-	# Fixed upstream URL; no paths, query strings, whitespace or shell syntax.
-	case "$1" in [a-z0-9]*) ;; *) return 1 ;; esac
-	case "$1" in *[!a-z0-9@!_-]*) return 1 ;; esac
-	return 0
+# Shared parser for validation and rendering; never expand unvalidated input
+# as shell words. Canonical UCI storage is a space-separated scalar, so old
+# single-category options remain valid without migration.
+taran_categories() {
+	[ "${#2}" -le 98304 ] || return 1
+	printf '%s\n' "$2" | LC_ALL=C awk -v kind="$1" '
+		BEGIN { RS="[ \t\r\n,;]+"; count=0; bad=0 }
+		NF {
+			item=tolower($0)
+			prefix=kind ":"
+			if (index(item,prefix)==1) item=substr(item,length(prefix)+1)
+			if (length(item)>80 || item !~ /^[a-z0-9][a-z0-9@!_-]*$/) { bad=1; exit }
+			if (!(item in seen)) { seen[item]=1; values[++count]=item }
+			if (count>1024) { bad=1; exit }
+		}
+		END {
+			if (bad || !count) exit 1
+			for (i=1;i<=count;i++) printf "%s%s", i==1 ? "" : " ", values[i]
+			printf "\n"
+		}'
 }
 
 taran_validate_rule() {
-	local section="$1" enabled kind category action node
+	local section="$1" enabled kind category categories tag action node
 	config_get enabled "$section" enabled 0
 	case "$enabled" in 0|1) ;; *) taran_error "$section.enabled" invalid_boolean "Expected 0 or 1." ;; esac
 	[ "$enabled" = 1 ] || return 0
@@ -55,7 +69,20 @@ taran_validate_rule() {
 	config_get kind "$section" kind geosite
 	case "$kind" in geosite|geoip) ;; *) taran_error "$section.kind" invalid_rule_kind "Choose geosite or geoip." ;; esac
 	config_get category "$section" category
-	taran_category_valid "$category" || taran_error "$section.category" invalid_category "Use a lowercase category, for example youtube, category-ads-all or ru."
+	if categories="$(taran_categories "$kind" "$category")"; then
+		for category in $categories; do
+			tag="$kind-$category"
+			case " $TARAN_CATEGORY_SEEN " in *" $tag "*) continue ;; esac
+			TARAN_CATEGORY_SEEN="$TARAN_CATEGORY_SEEN $tag"
+			TARAN_CATEGORY_TOTAL=$((TARAN_CATEGORY_TOTAL + 1))
+			if [ "$TARAN_CATEGORY_TOTAL" -gt 1024 ]; then
+				taran_error "$section.category" too_many_categories "At most 1024 unique category sets across enabled rules are supported."
+				break
+			fi
+		done
+	else
+		taran_error "$section.category" invalid_category "Enter 1 to 1024 category names, separated by whitespace, commas or semicolons. Use only the selected type prefix. Maximum input: 96 KiB."
+	fi
 	config_get action "$section" action direct
 	case "$action" in
 		direct|block) ;;
@@ -137,6 +164,8 @@ taran_validate() {
 	local type value active active_type active_enabled enabled valid=1 field
 	TARAN_ERROR_COUNT=0
 	TARAN_RULE_COUNT=0
+	TARAN_CATEGORY_SEEN=''
+	TARAN_CATEGORY_TOTAL=0
 	taran_header
 	json_add_array errors
 	if ! config_load taran >/dev/null 2>&1; then

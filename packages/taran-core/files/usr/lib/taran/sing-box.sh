@@ -7,13 +7,16 @@ taran_node_tag() {
 }
 
 taran_collect_rule_set() {
-	local section="$1" enabled kind category tag
+	local section="$1" enabled kind category categories tag
 	config_get enabled "$section" enabled 0
 	[ "$enabled" = 1 ] || return 0
 	config_get kind "$section" kind geosite
 	config_get category "$section" category
-	tag="$kind-$category"
-	case " $TARAN_RULE_SETS " in *" $tag "*) ;; *) TARAN_RULE_SETS="$TARAN_RULE_SETS $tag" ;; esac
+	categories="$(taran_categories "$kind" "$category")" || return 1
+	for category in $categories; do
+		tag="$kind-$category"
+		case " $TARAN_RULE_SETS " in *" $tag "*) ;; *) TARAN_RULE_SETS="$TARAN_RULE_SETS $tag" ;; esac
+	done
 }
 
 taran_collect_rule_sets() {
@@ -31,15 +34,22 @@ taran_render_rule_set() {
 }
 
 taran_render_rule() {
-	local section="$1" dns_rule="${2:-0}" enabled kind category action node
+	local section="$1" dns_rule="${2:-0}" enabled kind category categories action node
 	config_get enabled "$section" enabled 0
 	[ "$enabled" = 1 ] || return 0
 	config_get kind "$section" kind geosite
 	[ "$dns_rule" != 1 ] || [ "$kind" = geosite ] || return 0
 	config_get category "$section" category
+	categories="$(taran_categories "$kind" "$category")" || return 1
 	config_get action "$section" action direct
 	json_add_object ""
-	json_add_string rule_set "$kind-$category"
+	case "$categories" in
+		*' '*)
+			json_add_array rule_set
+			for category in $categories; do json_add_string "" "$kind-$category"; done
+			json_close_array ;;
+		*) json_add_string rule_set "$kind-$categories" ;;
+	esac
 	if [ "$action" = block ]; then
 		json_add_string action reject
 	else

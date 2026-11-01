@@ -134,3 +134,18 @@ test('footer respects read-only access and has no misleading global rollback opt
     assert.ok(buttons.every(button => button.attrs.disabled === true));
     assert.doesNotMatch(JSON.stringify(footer), /unchecked/);
 });
+
+test('queued long apply is acknowledged without claiming a completed connection or disconnect', async () => {
+    const h = harness({ apply: () => ({ ...running, enabled_requested: false, state: 'ready', apply_queued: true }) });
+    await h.start();
+    assert.match(h.text(), /Применение запрошено/);
+    assert.doesNotMatch(h.text(), /Taran выключен/);
+});
+
+test('category preparation progress takes precedence over the previous tunnel state', async () => {
+    const h = harness({ status: () => ({ ...running, state: 'ready', preparing: true, rule_sets_ready: 7, rule_sets_total: 120 }) });
+    h.panel(); await Promise.all([...h.timers].map(fn => fn()));
+    assert.match(h.text(), /7 \/ 120/);
+    assert.match(h.text(), /Подготовка подключения/);
+    assert.doesNotMatch(h.text(), /Туннель запущен/);
+});

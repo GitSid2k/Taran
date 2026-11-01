@@ -337,6 +337,42 @@ test('geo rules validate category/action/profile references and never interpolat
 	assert.equal(backend(config, 'render').route.rules.at(-1).action, 'reject');
 	assert.equal(backend(config, 'render').dns.rules.at(-1).action, 'reject');
 });
+
+test('category groups share one action, preserve rule order and route geosite DNS through that profile', () => {
+	const config = enabledProfile();
+	config.global.routing_mode = 'rules';
+	config.video = { TYPE: 'rule', enabled: '1', kind: 'geosite', category: 'GEOSITE:YouTube,telegram;\r\nyoutube', action: 'proxy', node: 'primary' };
+	config.block = { ...config.video, category: 'telegram category-ads-all', action: 'block' };
+	config.local = { TYPE: 'rule', enabled: '1', kind: 'geoip', category: 'RU;geoip:us', action: 'direct' };
+	assert.equal(backend(config).valid, true);
+	const rendered = backend(config, 'render');
+	assert.deepEqual(rendered.route.rules.slice(5), [
+		{ rule_set: ['geosite-youtube', 'geosite-telegram'], action: 'route', outbound: 'proxy' },
+		{ rule_set: ['geosite-telegram', 'geosite-category-ads-all'], action: 'reject' },
+		{ rule_set: ['geoip-ru', 'geoip-us'], action: 'route', outbound: 'direct' }
+	]);
+	assert.deepEqual(rendered.dns.rules, [
+		{ rule_set: ['geosite-youtube', 'geosite-telegram'], action: 'route', server: 'dns-proxy' },
+		{ rule_set: ['geosite-telegram', 'geosite-category-ads-all'], action: 'reject' }
+	]);
+	assert.deepEqual(rendered.route.rule_set.map(r => r.tag), ['geosite-youtube', 'geosite-telegram', 'geosite-category-ads-all', 'geoip-ru', 'geoip-us']);
+});
+
+test('category limits count distinct sets across enabled rules and retain old single-category input', () => {
+	const config = enabledProfile();
+	const categories = Array.from({ length: 1024 }, (_, i) => 'test-' + i).join(' ');
+	config.bulk = { TYPE: 'rule', enabled: '1', kind: 'geosite', category: categories, action: 'direct' };
+	config.duplicate = { ...config.bulk, category: 'test-0' };
+	assert.equal(backend(config).valid, true);
+	config.duplicate.category = 'extra';
+	hasError(backend(config, 'validate', 1), 'too_many_categories');
+	config.duplicate.enabled = '0';
+	assert.equal(backend(config).valid, true);
+	for (const category of [categories + ' extra', 'a'.repeat(98305), 'geoip:ru', 'safe ../unsafe', 'safe *']) {
+		config.bulk.category = category;
+		hasError(backend(config, 'validate', 1), 'invalid_category');
+	}
+});
 test('firewall generation confines LAN, blocks bypass and intercepts TCP/UDP DNS', () => {
 	const output = shell(". tests/support/runtime.sh\n. packages/taran-core/files/usr/lib/taran/validation.sh\n. packages/taran-core/files/usr/lib/taran/runtime.sh\ntaran_firewall_render br-lan block block\n");
 	assert.ok(output.includes('iifname "br-lan" oifname != "taran0" drop'));

@@ -106,8 +106,25 @@ export function luciChecks(test) {
 		assert.deepEqual(validation.rule(rule, nodes), {});
 		for (const node of ['', 'removed', 'draft']) assert.ok(validation.rule({ ...rule, node }, nodes).node);
 		for (const action of ['direct', 'block']) assert.deepEqual(validation.rule({ ...rule, action, node: '' }, nodes), {});
-		for (const category of ['../ru', 'geosite:youtube', 'RU', 'a b', 'x?y']) assert.ok(validation.rule({ ...rule, category }, nodes).category);
+		for (const category of ['../ru', 'geoip:ru', 'x?y', 'https://example.net']) assert.ok(validation.rule({ ...rule, category }, nodes).category);
 		assert.deepEqual(validation.rule({ enabled: '0' }, nodes), {});
+	});
+	test('LuCI category lists normalize separators, matching prefixes and duplicates in input order', () => {
+		const parsed = validation.categories('GEOSITE:YouTube, telegram;\r\ncategory-ads-all\tyoutube  geosite:google@!cn', 'geosite');
+		assert.deepEqual(parsed, { values: ['youtube', 'telegram', 'category-ads-all', 'google@!cn'], error: null });
+		assert.deepEqual(validation.categories(['RU', 'geoip:us', 'ru'], 'geoip').values, ['ru', 'us']);
+		for (const input of ['geoip:ru', 'good\n../bad', '$(id)', 'good,https://example.net', 'x'.repeat(81)])
+			assert.ok(validation.categories(input, 'geosite').error);
+		const rule = { enabled: '1', kind: 'geosite', category: 'youtube\ntelegram', action: 'direct' };
+		assert.deepEqual(validation.rule(rule, []), {});
+		assert.ok(validation.rule({ ...rule, category: ', ; \n' }, []).category);
+	});
+	test('LuCI handles 1024 categories, deduplicates before counting and rejects oversized lists', () => {
+		const list = Array.from({ length: 1024 }, (_, i) => 'test-' + i);
+		assert.equal(validation.categories(list.join('\n'), 'geosite').values.length, 1024);
+		assert.equal(validation.categories(list.concat(list).join(','), 'geosite').values.length, 1024);
+		assert.ok(validation.categories(list.concat('extra').join('\n'), 'geosite').error);
+		assert.ok(validation.categories('a'.repeat(98305), 'geosite').error);
 	});
 }
 
