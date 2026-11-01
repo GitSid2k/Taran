@@ -89,8 +89,13 @@ def verify(package, architecture="aarch64_generic"):
         name = metadata["Package"]
         assert name in EXPECTED or name == "taran-sing-box", f"Unexpected package: {name}"
         expected = RUNTIME if name == "taran-sing-box" else EXPECTED[name]
+        if name == "luci-app-taran" and metadata["Version"] == "0.5.2-r1":
+            expected = {**expected, "files": {**expected["files"],
+                "www/luci-static/resources/taran/control.js": 0o644}}
         assert metadata["Architecture"] == (architecture if name in ("taran-awg", "taran-sing-box") else "all"), metadata
-        assert metadata["Version"] == ("1.14.1-r1" if name == "taran-sing-box" else "0.5.1-r1"), metadata
+        versions = {"1.14.1-r1"} if name == "taran-sing-box" else {"0.5.1-r1"}
+        if name == "luci-app-taran": versions.add("0.5.2-r1")
+        assert metadata["Version"] in versions, metadata
         if name == "taran-sing-box":
             assert metadata.get("Provides") == "sing-box", metadata
             assert metadata.get("Conflicts") == "sing-box", metadata
@@ -156,7 +161,9 @@ def verify(package, architecture="aarch64_generic"):
             assert "bootguard" not in data.extractfile(entries["etc/init.d/taran-guard"]).read().decode()
         if name == "luci-app-taran":
             acl = json.load(data.extractfile(entries["usr/share/rpcd/acl.d/luci-app-taran.json"]))
-            assert acl["luci-app-taran"]["write"] == {"uci": ["taran"], "ubus": {"taran": ["start", "stop", "apply", "import_awg"]}}
+            expected_write = {"uci": ["taran"], "ubus": {"taran": ["start", "stop", "apply", "import_awg"]}}
+            if metadata["Version"] == "0.5.2-r1": expected_write["ubus"]["uci"] = ["commit"]
+            assert acl["luci-app-taran"]["write"] == expected_write
     return {
         "file": package.name, "sha256": hashlib.sha256(package.read_bytes()).hexdigest(),
         "control": metadata, "payload": payload, "installation_scripts": scripts,

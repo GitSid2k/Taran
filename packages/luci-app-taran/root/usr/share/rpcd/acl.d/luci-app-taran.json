@@ -8,7 +8,7 @@
       "uci": ["taran"]
     },
     "write": {
-      "ubus": { "taran": ["start", "stop", "apply", "import_awg"] },
+      "ubus": { "taran": ["start", "stop", "apply", "import_awg"], "uci": ["commit"] },
       "uci": ["taran"]
     }
   }

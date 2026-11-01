@@ -5,6 +5,7 @@
 'require rpc';
 'require taran.validation as validation';
 'require taran.share as share';
+'require taran.control as control';
 
 var importAwg = rpc.declare({ object: 'taran', method: 'import_awg', params: ['input'], expect: { '': {} }, reject: true });
 
@@ -128,9 +129,14 @@ function validateRule(section, value) {
 
 return view.extend({
 	load: function() { return uci.load('taran'); },
+	handleSaveApply: function(ev) {
+		return control.saveApply(this.handleSave.bind(this, ev));
+	},
+	addFooter: function() { return control.footer(this, !this.map || this.map.readonly); },
 	render: function() {
 		var m = new form.Map('taran', _('Настройки Taran'),
-			_('Добавьте готовые профили соединений. Для выборочной маршрутизации включите режим «По правилам» и назначьте каждому правилу директ, блокировку или профиль. Затем сохраните настройки и включите Taran.'));
+			_('Выберите готовый профиль, включите Taran и нажмите «Сохранить и применить»: подключение и правила обновятся без перезагрузки. Эта кнопка применяет только настройки Taran. Для выборочной маршрутизации используйте режим «По правилам».'));
+		this.map = m;
 		var s = m.section(form.NamedSection, 'global', 'taran', _('Общие настройки'));
 		s.addremove = false;
 		s.tab('connection', _('Подключение'));
@@ -138,6 +144,9 @@ return view.extend({
 		var o = s.taboption('connection', form.Flag, 'enabled', _('Включить Taran'));
 		o.default = '0'; o.rmempty = false;
 		o.description = _('После установки Taran выключен. При включении трафик выбранного LAN обрабатывается Taran; перед запуском отключите Passwall2 и другие VPN.');
+		o = s.taboption('connection', form.DummyValue, '_runtime', _('Состояние подключения'));
+		o.renderWidget = function() { return control.renderStatus(); };
+		o.write = function() {}; o.remove = function() {};
 		o = s.taboption('connection', form.Flag, 'autostart', _('Подключаться после перезагрузки'));
 		o.default = '0'; o.rmempty = false;
 		o.description = _('По умолчанию выключено. Подключение при загрузке возможно, только если включены и Taran, и эта отметка. Установка обновления отключает обе настройки.');

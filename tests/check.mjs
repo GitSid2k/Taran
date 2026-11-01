@@ -352,7 +352,7 @@ test('RPC has fixed actions; internal rendering and shell execution are inaccess
 	for (const method of ['prepare', 'teardown', 'render', 'doctor; echo INJECTED'])
 		shell("sh " + quote(rpcPlugin) + " call " + quote(method), 2);
 	const acl = JSON.parse(read('packages/luci-app-taran/root/usr/share/rpcd/acl.d/luci-app-taran.json'))['luci-app-taran'];
-	assert.deepEqual(acl.write, { ubus: { taran: ['start', 'stop', 'apply', 'import_awg'] }, uci: ['taran'] });
+	assert.deepEqual(acl.write, { ubus: { taran: ['start', 'stop', 'apply', 'import_awg'], uci: ['commit'] }, uci: ['taran'] });
 });
 test('diagnostics detect R6S kernel and binary/package discrepancies', () => {
 	const report = backend(defaultConfig(), 'doctor', 0, `
