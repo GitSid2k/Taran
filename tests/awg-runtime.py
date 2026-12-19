@@ -69,6 +69,23 @@ ubus() {{ :; }}
     assert run('ip','netns','exec','awg-lan','python3','-c',code).stdout.strip()=='cb007107'
     assert '10.90.0.2' in (work/'http-0.ready.dns').read_text(),'DNS escaped AWG'
     print('PASS full Taran: LAN TCP, tunneled DNS, handshake-before-takeover, unused profile ignored',flush=True)
+    # Real new-updater HTTPS probe; only endpoint URLs are redirected to the
+    # private TLS server. Certificate verification and SOCKS routing stay real.
+    updater=(project/'tools/router/taran-install.sh').read_text()
+    updater=updater[updater.index('stamp() {'):updater.index('runtime_ok() {')]
+    updater=updater.replace('. /lib/functions.sh',':').replace('. /usr/share/libubox/jshn.sh',':')
+    updater=updater.replace('. /usr/lib/taran/awg.sh',':').replace('/usr/lib/taran/sing-box.sh',str(project/'packages/taran-core/files/usr/lib/taran/sing-box.sh'))
+    updater=updater.replace('/usr/libexec/taran-amneziawg-go',str(binary))
+    (work/'update-functions.sh').write_text(updater)
+    probe=work/'probe.sh';probe.write_text(shell+'\n. '+shlex.quote(str(work/'update-functions.sh'))+'\nexport PATH='+shlex.quote(str(commands))+':$PATH\nSTATE='+shlex.quote(str(work/'probe'))+'\nmkdir -p "$STATE"\nprobe_profile primary "${1:-before}"\n')
+    curl=commands/'curl'
+    curl_source='#!/usr/bin/python3\nimport os,sys\na=["https://10.90.0.1:18443/generate_204" if x.startswith("https://") else x for x in sys.argv[1:]]\nos.execv("/usr/bin/curl",["curl","--cacert",'+repr(str(work/'cert.pem'))+']+a)\n'
+    curl.write_text(curl_source);curl.chmod(0o755)
+    live=run('bash',str(probe),'live',check=False,timeout=55)
+    assert live.returncode==0,live.stderr
+    assert fetch()=='10.90.0.2','live probe interrupted LAN or cleaned the live tunnel'
+    print('PASS guarded handover: HTTPS over the existing AWG interface leaves LAN running',flush=True)
+    curl.unlink()
     owner=json.loads(Path('/var/run/taran/awg-0.owner').read_text());os.kill(owner['PID'],signal.SIGKILL)
     worker.wait(timeout=15)
     assert not Path('/var/run/taran/ready').exists()
@@ -77,18 +94,9 @@ ubus() {{ :; }}
     assert not Path('/sys/class/net/taran0').exists()
     assert not Path('/sys/class/net/tawg0').exists()
     print('PASS full Taran: AWG crash releases LAN and stop removes its network resources',flush=True)
-    # Real new-updater HTTPS probe; only endpoint URLs are redirected to the
-    # private TLS server. Certificate verification and SOCKS routing stay real.
-    updater=(project/'tools/router/taran-safe-update-0.5.0.sh').read_text().split('[ "$(id -u)" = 0 ]',1)[0]
-    updater=updater.replace('. /lib/functions.sh',':').replace('. /usr/share/libubox/jshn.sh',':')
-    updater=updater.replace('. /usr/lib/taran/awg.sh',':').replace('/usr/lib/taran/sing-box.sh',str(project/'packages/taran-core/files/usr/lib/taran/sing-box.sh'))
-    updater=updater.replace('/usr/libexec/taran-amneziawg-go',str(binary))
-    (work/'update-functions.sh').write_text(updater)
-    probe=work/'probe.sh';probe.write_text(shell+'\n. '+shlex.quote(str(work/'update-functions.sh'))+'\nexport PATH='+shlex.quote(str(commands))+':$PATH\nSTATE='+shlex.quote(str(work/'probe'))+'\nmkdir -p "$STATE"\nprobe_profile primary\n')
-    curl=commands/'curl'
-    curl.write_text('#!/usr/bin/python3\nimport os,sys\na=["https://10.90.0.1:18443/generate_204" if x.startswith("https://") else x for x in sys.argv[1:]]\nos.execv("/usr/bin/curl",["curl","--cacert",'+repr(str(work/'cert.pem'))+']+a)\n');curl.chmod(0o755)
+    curl.write_text(curl_source);curl.chmod(0o755)
     result=run('bash',str(probe),check=False,timeout=100)
-    assert result.returncode==0,(result.stderr,(work/'probe/probe.log').read_text() if (work/'probe/probe.log').exists() else '',(work/'probe/probe-awg.log').read_text())
+    assert result.returncode==0,result.stderr
     assert not Path('/sys/class/net/tawg0').exists(),'updater probe left AWG active'
     print('PASS new safe updater: authenticated AWG + real HTTPS, isolated probe cleanup',flush=True)
     fixture_path=work/'fixture.sh'

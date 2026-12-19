@@ -1,5 +1,5 @@
 #!/bin/sh
-# Taran GitHub installer v1. No firmware/kernel updates or automatic VPN switch.
+# Taran 0.5.4 GitHub installer. Only --guarded requests a VPN handover.
 set +x
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 LC_ALL=C
@@ -7,20 +7,41 @@ export PATH LC_ALL
 umask 077
 API=https://api.github.com/repos/GitSid2k/Taran
 LOCK=/var/lock/taran-github-install
+CURRENT=/root/.taran-github-current
+HOOK=/etc/init.d/taran-update-recovery
+GUARDED=0; LIMIT=1800; TIMEOUT_SET=0
 WORK=''; STATE=''; TOKEN_FILE=''; TTY_MODE=''; LOCKED=0; MUTATING=0; FORCE=0
 MODE="${1:-check}"
 [ "$#" -eq 0 ] || shift
 say() { printf '%s\n' "$*"; }
 fail() { say "ERROR: $*" >&2; exit 1; }
-usage() { say "Usage: sh $0 check|install [--token-file FILE] [--reinstall]"; }
-case "$MODE" in check|install) ;; *) usage; exit 2 ;; esac
-while [ "$#" -gt 0 ]; do
-	case "$1" in
-		--token-file) [ "$#" -ge 2 ] || { usage; exit 2; }; TOKEN_FILE="$2"; shift 2 ;;
-		--reinstall) FORCE=1; shift ;;
-		*) usage; exit 2 ;;
-	esac
-done
+usage() {
+	say "Usage: sh $0 check|install [--token-file FILE] [--reinstall] [--guarded [--timeout 180..1800]]"
+	say "       sh $0 status|confirm|rollback"
+}
+case "$MODE" in
+	--version) say 'Taran GitHub installer 0.5.4'; exit 0 ;;
+	--help|-h) usage; exit 0 ;;
+	status|confirm|rollback|__watchdog|__worker|__boot) [ "$#" = 0 ] || { usage; exit 2; } ;;
+	__probe) [ "$#" = 2 ] || exit 2 ;;
+	check|install)
+		while [ "$#" -gt 0 ]; do
+			case "$1" in
+				--token-file) [ "$#" -ge 2 ] || { usage; exit 2; }; TOKEN_FILE="$2"; shift 2 ;;
+				--reinstall) FORCE=1; shift ;;
+				--guarded) GUARDED=1; shift ;;
+				--timeout) [ "$#" -ge 2 ] || { usage; exit 2; }
+					LIMIT="$2"; shift 2
+					case "$LIMIT" in ''|0*|*[!0-9]*) fail 'Invalid timeout.' ;; esac
+					[ "${#LIMIT}" -le 4 ] && [ "$LIMIT" -ge 180 ] && [ "$LIMIT" -le 1800 ] || fail 'Timeout must be 180..1800 seconds.'
+					TIMEOUT_SET=1 ;;
+				*) usage; exit 2 ;;
+			esac
+		done
+		[ "$TIMEOUT_SET" = 0 ] || [ "$GUARDED" = 1 ] || fail 'Use --timeout with --guarded.'
+		;;
+	*) usage; exit 2 ;;
+esac
 
 installed() { opkg status "$1" 2>/dev/null | grep -q '^Status: install .* installed$'; }
 version() { opkg status "$1" 2>/dev/null | awk '/^Version: / {print $2; exit}'; }
@@ -35,13 +56,16 @@ disabled() {
 	uci set taran.global.enabled=0 && uci set taran.global.autostart=0 &&
 		uci set taran.global.failure_policy=direct && uci commit taran
 }
-restore_profiles() {
-	if [ -f "$STATE/taran.uci" ]; then
-		cp "$STATE/taran.uci" /etc/config/taran.github-new &&
-			chmod 600 /etc/config/taran.github-new &&
-			mv /etc/config/taran.github-new /etc/config/taran || return 1
-		uci -q revert taran || return 1
+restore_config() {
+	local name="$1" file
+	file="$(mktemp "/etc/config/.$name.github.XXXXXX")" || return 1
+	if ! cp "$STATE/$name.uci" "$file" || ! chmod 600 "$file" || ! mv "$file" "/etc/config/$name"; then
+		rm -f "$file"; return 1
 	fi
+	uci -q revert "$name"
+}
+restore_profiles() {
+	if [ -f "$STATE/taran.uci" ]; then restore_config taran || return 1; fi
 	disabled
 }
 cleanup() {
@@ -60,7 +84,7 @@ cleanup() {
 		# WORK is created by mktemp, never loaded from remote data or arguments.
 		case "$WORK" in /tmp/taran-github.*) rm -rf "$WORK" ;; esac
 	fi
-	if [ "$LOCKED" = 1 ]; then rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null || :; fi
+	if [ "$LOCKED" = 1 ]; then rm -f "$LOCK/pid" "$LOCK/state"; rmdir "$LOCK" 2>/dev/null || :; fi
 	exit "$result"
 }
 trap cleanup EXIT
@@ -187,7 +211,570 @@ pending_checks() {
 	fi
 }
 
+phase() { printf '%s\n' "$1" > "$STATE/phase.new" && mv "$STATE/phase.new" "$STATE/phase"; }
+result() { cat "$STATE/result" 2>/dev/null || printf pending; }
+pending() { [ "$(result)" = pending ]; }
+# UTC can jump on routers during NTP sync. The deadline uses uptime.
+uptime_seconds() { awk -F. 'NR==1 {print $1}' /proc/uptime; }
+before_deadline() {
+	[ "$(cat "$STATE/boot-id")" = "$(cat /proc/sys/kernel/random/boot_id)" ] &&
+		[ "$(uptime_seconds)" -lt "$(cat "$STATE/deadline")" ]
+}
+stamp() { awk '{print $22}' "/proc/$1/stat" 2>/dev/null; }
+
+load_state() {
+	[ -f "$CURRENT" ] && [ ! -L "$CURRENT" ] || fail 'No saved update session.'
+	STATE="$(cat "$CURRENT")"
+	case "$STATE" in /root/taran-github.??????) ;; *) fail 'Invalid session path.' ;; esac
+	[ "$(readlink -f "$STATE")" = "$STATE" ] && [ -d "$STATE" ] && [ ! -L "$STATE" ] || fail 'Invalid session directory.'
+	[ -f "$STATE/installer.sh" ] && [ -f "$STATE/taran.uci" ] && [ -f "$STATE/passwall2.uci" ] && [ -f "$STATE/deadline" ] || fail 'Incomplete backup.'
+	case "$MODE:$0" in
+		__*:*|*:/root/taran-github.??????/installer.sh)
+			[ "$0" = "$STATE/installer.sh" ] || fail 'This installer copy does not belong to the current session.' ;;
+	esac
+}
+
+release_lock() {
+	[ "$(cat "$LOCK/state" 2>/dev/null)" = "$STATE" ] || return 0
+	rm -f "$LOCK/state" "$LOCK/pid"
+	rmdir "$LOCK" 2>/dev/null || :
+}
+
+remove_hook() {
+	# Refuse to remove a hook belonging to another transaction.
+	if [ ! -L "$HOOK" ] && [ -f "$HOOK" ] && grep -Fq "$STATE/installer.sh" "$HOOK"; then
+		"$HOOK" disable >> "$STATE/install.log" 2>&1 || :
+		rm -f "$HOOK"
+	fi
+}
+
+arm_hook() {
+	if [ -e "$HOOK" ] || [ -L "$HOOK" ]; then
+		[ -f "$HOOK" ] && [ ! -L "$HOOK" ] && grep -Fq "$STATE/installer.sh" "$HOOK" || return 1
+		return 0
+	fi
+	cat > "$HOOK" <<HOOK_BODY
+#!/bin/sh /etc/rc.common
+START=94
+boot() { /bin/sh '$STATE/installer.sh' __boot >> '$STATE/guardian.log' 2>&1; }
+start() { boot; }
+HOOK_BODY
+	chmod 755 "$HOOK" && "$HOOK" enable
+}
+
+session_alive() {
+	local pid saved
+	[ -s "$STATE/$1.pid" ] && read -r pid saved < "$STATE/$1.pid" 2>/dev/null || return 1
+	[ -n "$saved" ] && [ "$(stamp "$pid")" = "$saved" ] || return 1
+	[ "$(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null)" != Z ] || return 1
+	tr '\000' '\n' < "/proc/$pid/cmdline" | grep -Fxq "$STATE/installer.sh" && kill -0 "$pid" 2>/dev/null
+}
+
+stop_child() {
+	local child="$1" child_stamp="$2" group n
+	[ -n "$child_stamp" ] && [ "$(stamp "$child")" = "$child_stamp" ] || return 0
+	group="$(awk '{print $5}' "/proc/$child/stat" 2>/dev/null)"
+	[ "$group" = "$child" ] || return 0
+	if [ "$(stamp "$child")" = "$child_stamp" ]; then
+		kill -TERM "-$child" 2>/dev/null || :
+		sleep 2
+		[ "$(stamp "$child")" != "$child_stamp" ] || kill -KILL "-$child" 2>/dev/null || :
+		n=0
+		while [ "$(stamp "$child")" = "$child_stamp" ] && [ "$(awk '{print $3}' "/proc/$child/stat" 2>/dev/null)" != Z ]; do
+			n=$((n + 1)); [ "$n" -le 5 ] || return 1; sleep 1
+		done
+	fi
+}
+
+stop_transaction() {
+	local pid='' saved child child_stamp
+	[ "$(cat "$STATE/boot-id")" = "$(cat /proc/sys/kernel/random/boot_id)" ] || return 0
+	if session_alive worker; then
+		read -r pid saved < "$STATE/worker.pid"
+		kill -STOP "$pid" 2>/dev/null || :
+		# Cover the short interval before step() publishes its PID record.
+		# /proc exposes the direct child PIDs as a single space-separated list.
+		# shellcheck disable=SC2013
+		for child in $(cat "/proc/$pid/task/$pid/children" 2>/dev/null); do
+			stop_child "$child" "$(stamp "$child")" || return 1
+		done
+	fi
+	# This record survives a worker SIGKILL and adoption of its children.
+	if [ -f "$STATE/child.pid" ]; then
+		read -r child child_stamp < "$STATE/child.pid"
+		stop_child "$child" "$child_stamp" || return 1
+	fi
+	[ -z "$pid" ] || [ "$(stamp "$pid")" != "$saved" ] || kill -KILL "$pid" 2>/dev/null || :
+}
+
+network_cleanup() {
+	local family chain handle pid saved rules
+	# Only the resources reserved by Taran, including pre-0.3 leftovers.
+	timeout -k 5 20 ubus call service delete '{"name":"taran"}' >/dev/null 2>&1 || :
+	if [ -f /var/run/taran/backend.pid ]; then
+		pid="$(cat /var/run/taran/backend.pid)"
+		case "$pid" in ''|*[!0-9]*) ;; *)
+			saved="$(stamp "$pid")"
+			if [ -n "$saved" ] && grep -aqF '/var/run/taran/config.json' "/proc/$pid/cmdline" &&
+				[ "$(cat "/proc/$pid/comm" 2>/dev/null)" = sing-box ]; then
+				kill -TERM "$pid" 2>/dev/null || :
+				sleep 1
+				[ "$(stamp "$pid")" != "$saved" ] || kill -KILL "$pid" 2>/dev/null || :
+			fi ;;
+		esac
+	fi
+	for family in -4 -6; do
+		ip "$family" rule del priority 12060 lookup 20260 2>/dev/null || :
+		ip "$family" route flush table 20260 2>/dev/null || :
+	done
+	nft delete table inet taran 2>/dev/null || :
+	for chain in forward input; do
+		for handle in $(nft -a list chain inet fw4 "$chain" 2>/dev/null | awk '/comment "taran-(tun-out|tun-return|dns-in)"/ && $(NF-1)=="handle" {print $NF}'); do
+			case "$handle" in ''|*[!0-9]*) continue ;; esac
+			nft delete rule inet fw4 "$chain" handle "$handle" 2>/dev/null || :
+		done
+	done
+	# Recovery must not depend solely on the core CLI/init remaining usable.
+	if [ -x /usr/libexec/taran-amneziawg-go ]; then
+		timeout -k 5 50 /usr/libexec/taran-amneziawg-go cleanup || return 1
+	fi
+	# An absent object and a failed deletion both yield nonzero. Check the
+	# resulting state before declaring recovery successful.
+	[ ! -d /sys/class/net/taran0 ] || return 1
+	rules="$(nft list tables)" || return 1
+	if printf '%s\n' "$rules" | grep -Fxq 'table inet taran'; then return 1; fi
+	for family in -4 -6; do
+		rules="$(ip "$family" rule show)" || return 1
+		if printf '%s\n' "$rules" | grep -Eq '^12060:.*lookup 20260([[:space:]]|$)'; then return 1; fi
+	done
+}
+
+step() {
+	local seconds="$1" kind="$2" code pid
+	shift 2
+	pending || return 1
+	phase "$kind" || return 1
+	# A separate process group lets recovery stop only this command's children.
+	setsid timeout -k 5 "$seconds" "$@" >> "$STATE/install.log" 2>&1 &
+	pid=$!
+	printf '%s %s\n' "$pid" "$(stamp "$pid")" > "$STATE/child.pid.new"
+	mv "$STATE/child.pid.new" "$STATE/child.pid"
+	wait "$pid"; code=$?
+	rm -f "$STATE/child.pid"
+	[ "$code" -eq 0 ] && pending && session_alive guardian
+}
+
+# Guarded handover starts only with an existing, stopped Taran and live
+# Passwall2. Keep the latter running throughout downloads and opkg.
+passwall_running() {
+	local cmd
+	# All matches have the fixed /proc/<numeric PID>/cmdline form.
+	# shellcheck disable=SC2013
+	for cmd in $(grep -lF '/tmp/etc/passwall2/bin/' /proc/[0-9]*/cmdline 2>/dev/null); do
+		tr '\000' '\n' 2>/dev/null < "$cmd" | grep -Eq '/(acl_default|global)\.json$' && return 0
+	done
+	return 1
+}
+
+add_profile() {
+	local node="$1" type enabled
+	case "$node" in ''|*[!a-zA-Z0-9_]*) INVALID_PROFILE=1; return ;; esac
+	config_get type "$node" TYPE
+	config_get enabled "$node" enabled 0
+	if [ "$type" != node ] || [ "$enabled" != 1 ]; then INVALID_PROFILE=1; return; fi
+	case " $SELECTED_NODES " in *" $node "*) ;; *) SELECTED_NODES="${SELECTED_NODES:+$SELECTED_NODES }$node" ;; esac
+}
+
+used_rule() {
+	local enabled action node
+	config_get enabled "$1" enabled 0; config_get action "$1" action direct
+	[ "$enabled" = 1 ] && [ "$action" = proxy ] || return 0
+	config_get node "$1" node
+	add_profile "$node"
+}
+
+used_profiles() (
+	local mode action node
+	. /lib/functions.sh
+	config_load taran || exit 1
+	SELECTED_NODES=''; INVALID_PROFILE=0
+	config_get mode global routing_mode global
+	config_get action global default_action proxy
+	if [ "$mode" = global ] || [ "$action" = proxy ]; then
+		config_get node global active_node
+		add_profile "$node"
+	fi
+	[ "$mode" != rules ] || config_foreach used_rule rule
+	[ "$INVALID_PROFILE" = 0 ] && [ -n "$SELECTED_NODES" ] || exit 1
+	printf '%s\n' "$SELECTED_NODES"
+)
+
+guard_checks() {
+	local tool edits flag
+	for tool in setsid timeout flock readlink ip nft ln sync cmp; do
+		command -v "$tool" >/dev/null 2>&1 || fail "Missing guarded update tool: $tool"
+	done
+	[ -s /lib/functions.sh ] && [ -r /proc/sys/kernel/random/boot_id ] && [ -r /proc/uptime ] ||
+		fail 'Guarded mode needs OpenWrt functions and a Linux boot clock.'
+	setsid timeout -k 2 5 /bin/sh -c 'exit 0' >/dev/null 2>&1 || fail 'Guarded mode needs setsid and timeout with -k.'
+	[ -f /etc/config/passwall2 ] && [ ! -L /etc/config/passwall2 ] && [ -x /etc/init.d/passwall2 ] ||
+		fail 'Guarded mode requires Passwall2. Use ordinary install for a disabled installation.'
+	edits="$(uci changes passwall2)" || fail 'Cannot inspect Passwall2 edits.'
+	[ -z "$edits" ] || fail 'Commit or discard pending Passwall2 edits first.'
+	[ "$(uci -q get 'passwall2.@global[0].enabled')" = 1 ] && passwall_running ||
+		fail 'Passwall2 must already be enabled and running with a global profile.'
+	[ "$(uci -q get taran.global)" = taran ] && [ "$(uci -q get taran.global.enabled)" = 0 ] &&
+		[ ! -e /var/run/taran/ready ] && [ ! -d /sys/class/net/taran0 ] ||
+		fail 'Guarded mode requires an existing disabled Taran configuration.'
+	used_profiles >/dev/null || fail 'Select a ready Taran profile for LAN or an enabled proxy rule first.'
+	for flag in flow_offloading flow_offloading_hw; do
+		[ "$(uci -q get "firewall.@defaults[0].$flag")" != 1 ] || fail 'Disable flow offloading before guarded handover.'
+	done
+}
+
+clear_probe() {
+	local path pid saved
+	[ -f "$STATE/probe-path" ] || return 0
+	path="$(cat "$STATE/probe-path")"
+	case "$path" in /tmp/taran-probe.??????)
+		# timeout or SIGKILL may have bypassed the probe's EXIT trap.
+		if [ -s "$STATE/probe.pid" ] && read -r pid saved < "$STATE/probe.pid" &&
+			[ -n "$saved" ] && [ "$(stamp "$pid")" = "$saved" ] &&
+			tr '\000' '\n' < "/proc/$pid/cmdline" | grep -Fxq "$path/probe.json"; then
+			kill -TERM "$pid" 2>/dev/null || :
+			sleep 1
+			[ "$(stamp "$pid")" != "$saved" ] || kill -KILL "$pid" 2>/dev/null || :
+		fi
+		if [ -d "$path" ] && [ ! -L "$path" ]; then
+			rm -f "$path/probe.json" && rmdir "$path" || return 1
+		fi ;;
+		*) return 1 ;;
+	esac
+	rm -f "$STATE/probe-path" "$STATE/probe.pid"
+}
+
+probe_profile() (
+	local node="$1" probe_stage="${2:-before}" dns tag pid='' saved url code ok=1 protocol value index n awg_pid='' scratch
+	case "$node" in ''|*[!a-zA-Z0-9_]*) return 1 ;; esac
+	scratch="$(mktemp -d /tmp/taran-probe.XXXXXX)" || return 1
+	printf '%s\n' "$scratch" > "$STATE/probe-path" || { rmdir "$scratch"; return 1; }
+	probe_cleanup() {
+		local rc=$?
+		trap - EXIT INT TERM
+		if [ -n "$pid" ] && [ -n "$saved" ] && [ "$(stamp "$pid")" = "$saved" ]; then
+			kill -TERM "$pid" 2>/dev/null || :
+			wait "$pid" 2>/dev/null || :
+		fi
+		if [ -n "$awg_pid" ]; then "$TARAN_AWG" cleanup >/dev/null 2>&1 || rc=1; fi
+		clear_probe || rc=1
+		exit "$rc"
+	}
+	trap probe_cleanup EXIT
+	trap 'exit 1' INT TERM
+	. /lib/functions.sh
+	. /usr/lib/taran/awg.sh
+	config_load taran || return 1
+	config_get value "$node" TYPE
+	[ "$value" = node ] || return 1
+	config_get protocol "$node" protocol
+	config_get value "$node" enabled 0
+	[ "$value" = 1 ] || return 1
+	case "$protocol" in vless|hysteria2|amneziawg) ;; *) return 1 ;; esac
+	if [ "$protocol" = amneziawg ]; then
+		[ -x "$TARAN_AWG" ] && taran_awg_needed "$node" || return 1
+		index="$(taran_awg_index "$node")" || return 1
+		if [ "$probe_stage" = before ]; then
+			config_get value "$node" awg_config
+			config_get dns global bootstrap_dns 1.1.1.1
+			printf '%s\n' "$value" | "$TARAN_AWG" run "$index" "$dns" >/dev/null 2>&1 &
+			awg_pid=$!
+			for n in $(seq 1 60); do
+				kill -0 "$awg_pid" 2>/dev/null || return 1
+				[ ! -f "/var/run/taran/awg-$index.ready" ] || break
+				sleep 1
+			done
+		fi
+		[ -f "/var/run/taran/awg-$index.ready" ] && "$TARAN_AWG" health || return 1
+	fi
+	(
+		. /lib/functions.sh
+		. /usr/share/libubox/jshn.sh
+		. /usr/lib/taran/sing-box.sh
+		. /usr/lib/taran/awg.sh
+		config_load taran || exit 1
+		config_get dns global bootstrap_dns 1.1.1.1
+		tag="$(taran_node_tag "$node")"
+		json_init
+		json_add_object log; json_add_boolean disabled 1; json_close_object
+		json_add_object dns; json_add_array servers
+		json_add_object ''; json_add_string type udp; json_add_string tag bootstrap; json_add_string server "$dns"; json_close_object
+		json_close_array; json_add_string final bootstrap; json_close_object
+		json_add_array inbounds; json_add_object ''
+		json_add_string type mixed; json_add_string listen 127.0.0.1; json_add_int listen_port 10809
+		json_close_object; json_close_array
+		json_add_array outbounds; taran_render_node "$node" || exit 1; json_close_array
+		json_add_object route; json_add_string final "$tag"; json_add_string default_domain_resolver bootstrap; json_close_object
+		json_dump
+	) > "$scratch/probe.json" || return 1
+	sing-box check -c "$scratch/probe.json" > /dev/null 2>&1 || return 1
+	sing-box run -c "$scratch/probe.json" > /dev/null 2>&1 &
+	pid=$!; saved="$(stamp "$pid")"
+	[ -n "$saved" ] || return 1
+	printf '%s %s\n' "$pid" "$saved" > "$STATE/probe.pid" || return 1
+	sleep 1
+	for url in https://www.gstatic.com/generate_204 https://cp.cloudflare.com/generate_204; do
+		[ "$(stamp "$pid")" = "$saved" ] && kill -0 "$pid" 2>/dev/null || { ok=0; break; }
+		code="$(curl -q --silent --show-error --fail --proxy socks5h://127.0.0.1:10809 --noproxy '' \
+			--proto '=https' --connect-timeout 8 --max-time 15 --output /dev/null --write-out '%{http_code}' "$url" 2>/dev/null)" || { ok=0; break; }
+		[ "$code" = 204 ] && kill -0 "$pid" 2>/dev/null || { ok=0; break; }
+	done
+	[ "$ok" = 1 ]
+)
+
+runtime_ok() {
+	# Worker, watchdog and confirm may run concurrently. Keep each snapshot
+	# private so another check cannot truncate it between the two JSON reads.
+	local status
+	status="$(timeout -k 2 8 /usr/sbin/taran status 2>> "$STATE/install.log")" || return 1
+	[ "$(printf '%s\n' "$status" | jsonfilter -e '@.runtime_ready')" = true ] &&
+		[ "$(printf '%s\n' "$status" | jsonfilter -e '@.enabled_requested')" = true ]
+}
+
+config_hash() {
+	local hash
+	hash="$(sha256sum /etc/config/taran)" || return 1
+	printf '%s\n' "${hash%% *}"
+}
+
+check_snapshot() {
+	local edits
+	edits="$(uci changes taran)" && [ -z "$edits" ] &&
+		[ "$(config_hash)" = "$(cat "$STATE/checked-config")" ] && ! passwall_running
+}
+
+probe_all() {
+	local node
+	for node in $USED; do
+		step 110 "checking-profiles-$1" /bin/sh "$STATE/installer.sh" __probe "$node" "$1" || return 1
+		case "$1" in before|live) printf '%s\n' "$node" >> "$STATE/profiles-$1" || return 1 ;; esac
+	done
+}
+
+worker_failed() {
+	pending || return 0
+	touch "$STATE/failure"
+	# The worker may be the last process left if the original guard was killed.
+	# Let a fresh process recover, as recovery terminates the worker itself.
+	if ! session_alive guardian; then
+		(trap '' HUP; exec /bin/sh "$STATE/installer.sh" __watchdog) </dev/null >> "$STATE/guardian.log" 2>&1 &
+	fi
+}
+
+worker() {
+	local USED n=0 previous next stage
+	trap '' HUP
+	trap worker_failed EXIT
+	while [ ! -f "$STATE/go" ]; do pending || return 1; sleep 1; done
+	previous="$(config_hash)" || return 1
+	USED="$(used_profiles)" || return 1
+	step 30 validating /usr/sbin/taran validate || return 1
+	guard_checks
+	[ "$previous" = "$(config_hash)" ] && pending && before_deadline && session_alive guardian || return 1
+	touch "$STATE/switch-started" || return 1
+	step 65 stopping-passwall2 /etc/init.d/passwall2 stop || return 1
+	! passwall_running || return 1
+	probe_all before || return 1
+	[ "$previous" = "$(config_hash)" ] || return 1
+	# taran start invokes prepare through procd, including DNS and SRS validation.
+	step 600 starting-taran /usr/sbin/taran start || return 1
+	phase waiting-for-runtime || return 1
+	while ! runtime_ok; do
+		pending && before_deadline && session_alive guardian || return 1
+		n=$((n + 1)); [ "$n" -lt 75 ] || return 1; sleep 1
+	done
+	config_hash > "$STATE/checked-config" || return 1
+	[ "$USED" = "$(used_profiles)" ] && check_snapshot || return 1
+	# Reuse live AWG interfaces. Never clean them while the LAN is using them.
+	probe_all live || return 1
+	runtime_ok && check_snapshot && pending && before_deadline || return 1
+	phase awaiting-lan-confirmation && touch "$STATE/health.ok" || return 1
+	# A ready process can lose upstream connectivity. Keep the worker alive
+	# to serialize probes, including one final pass after explicit confirmation.
+	next=$(( $(uptime_seconds) + 45 ))
+	while pending && before_deadline; do
+		sleep 1
+		session_alive guardian || return 1
+		if [ -f "$STATE/confirm-request" ]; then stage=confirm
+		elif [ "$(uptime_seconds)" -ge "$next" ]; then stage=monitor
+		else continue
+		fi
+		probe_all "$stage" && runtime_ok && check_snapshot && before_deadline || return 1
+		if [ "$stage" = confirm ]; then
+			ln "$STATE/commit-choice" "$STATE/result" 2>/dev/null || return 1
+			phase committed
+			sync
+			finish_guard
+			break
+		fi
+		phase awaiting-lan-confirmation || return 1
+		next=$(( $(uptime_seconds) + 45 ))
+	done
+	if pending; then return 1; fi
+	trap - EXIT
+}
+
+restart_passwall() {
+	local n=0
+	timeout -k 5 90 /etc/init.d/passwall2 restart >> "$STATE/install.log" 2>&1 9>&- || return 1
+	while ! passwall_running; do
+		n=$((n + 1)); [ "$n" -lt 15 ] || return 1; sleep 1
+	done
+}
+
+finish_guard() {
+	remove_hook
+	release_lock
+}
+
+recover() (
+	local reason="$1" ok=1
+	# Only one of confirm/rollback can link its choice, even across SSH sessions.
+	ln "$STATE/rollback-choice" "$STATE/result" 2>/dev/null || :
+	case "$(result)" in
+		rolled-back) finish_guard; return 0 ;;
+		committed) [ "$reason" != manual ]; return ;;
+		rolling-back) ;;
+		*) return 1 ;;
+	esac
+	exec 9>"$STATE/recovery.lock"
+	flock -n 9 || { say 'Recovery already in progress.'; return 1; }
+	[ "$(result)" = rolling-back ] || return 0
+	[ -s "$STATE/rollback-reason" ] || printf '%s\n' "$reason" > "$STATE/rollback-reason"
+	phase rolling-back
+	stop_transaction || return 1
+	clear_probe || ok=0
+	# Validation can fail before any service change. Do not interrupt a live
+	# Passwall2 if the switch was never attempted.
+	if [ ! -f "$STATE/switch-started" ] && passwall_running; then
+		printf 'rolled-back\n' > "$STATE/result.new" && mv "$STATE/result.new" "$STATE/result" || return 1
+		phase passwall2-unchanged
+		finish_guard
+		return 0
+	fi
+	# A failed restore or broken CLI must not prevent releasing the LAN.
+	restore_profiles >> "$STATE/install.log" 2>&1 || ok=0
+	timeout -k 5 35 /usr/sbin/taran stop >> "$STATE/install.log" 2>&1 9>&- || :
+	network_cleanup >> "$STATE/install.log" 2>&1 9>&- || ok=0
+	# Passwall2 is only stopped, never disabled. Restore the snapshot if needed.
+	if ! cmp -s "$STATE/passwall2.uci" /etc/config/passwall2; then
+		restore_config passwall2 || ok=0
+	fi
+	if [ ! -f "$STATE/restarted" ] || ! passwall_running; then
+		restart_passwall || { phase passwall2-restart-failed; return 1; }
+		touch "$STATE/restarted"
+	fi
+	[ "$ok" = 1 ] || { phase cleanup-incomplete; return 1; }
+	printf 'rolled-back\n' > "$STATE/result.new" && mv "$STATE/result.new" "$STATE/result" || return 1
+	phase rolled-back
+	sync
+	finish_guard
+	say "ROLLED BACK: Taran disabled, Passwall2 process detected. Backup: $STATE"
+)
+
+watchdog() {
+	local reason
+	trap '' HUP
+	touch "$STATE/guardian.ready" || return 1
+	while [ -d "$STATE" ]; do
+		case "$(result)" in committed|rolled-back) finish_guard; return 0 ;; esac
+		reason=''
+		if [ "$(result)" = rolling-back ]; then reason=retry
+		elif ! before_deadline; then reason=confirmation-timeout
+		elif [ -f "$STATE/failure" ]; then reason="failed-$(cat "$STATE/phase")"
+		elif [ -f "$STATE/go" ] && ! session_alive worker; then reason=worker-disappeared
+		elif [ -f "$STATE/health.ok" ]; then
+			runtime_ok && check_snapshot || reason='runtime-or-config-changed'
+		fi
+		if [ -n "$reason" ]; then
+			recover "$reason" && return 0
+			sleep 5
+		else
+			sleep 2
+		fi
+	done
+}
+
+start_guard() {
+	local pid n=0
+	phase arming || fail 'Cannot record guard phase.'
+	cat /proc/sys/kernel/random/boot_id > "$STATE/boot-id" &&
+		printf '%s\n' "$(( $(uptime_seconds) + LIMIT ))" > "$STATE/deadline" &&
+		printf 'rolling-back\n' > "$STATE/rollback-choice" &&
+		printf 'committed\n' > "$STATE/commit-choice" &&
+		printf '%s\n' "$STATE" > "$LOCK/state" &&
+		printf '%s\n' "$STATE" > "$CURRENT.new" && mv "$CURRENT.new" "$CURRENT" ||
+		fail 'Cannot save guard state.'
+	# opkg has completed while Passwall2 was still running. From now on the
+	# protected session (not the SSH client) owns the lock and the deadline.
+	# Confirm that this filesystem supports the atomic choice used for rollback.
+	ln "$STATE/rollback-choice" "$STATE/link-test" && rm -f "$STATE/link-test" || fail 'Cannot arm atomic recovery.'
+	rm -f "$STATE/result" || fail 'Cannot arm transaction.'
+	arm_hook || { printf 'not-started\n' > "$STATE/result"; remove_hook; fail 'Cannot enable boot recovery; Passwall2 not stopped.'; }
+	sync
+	(trap '' HUP; exec /bin/sh "$STATE/installer.sh" __watchdog) </dev/null >> "$STATE/guardian.log" 2>&1 &
+	pid=$!
+	printf '%s %s\n' "$pid" "$(stamp "$pid")" > "$STATE/guardian.pid"
+	while [ ! -f "$STATE/guardian.ready" ]; do
+		kill -0 "$pid" 2>/dev/null || { printf 'not-started\n' > "$STATE/result"; remove_hook; fail 'Guardian startup failed.'; }
+		n=$((n + 1)); [ "$n" -lt 10 ] || fail 'Guardian startup timeout; inspect recovery status.'
+		sleep 1
+	done
+	LOCKED=0
+	(trap '' HUP; exec /bin/sh "$STATE/installer.sh" __worker) </dev/null >> "$STATE/install.log" 2>&1 &
+	pid=$!
+	printf '%s %s\n' "$pid" "$(stamp "$pid")" > "$STATE/worker.pid" &&
+		touch "$STATE/go" || { touch "$STATE/failure"; fail 'Cannot start guarded handover.'; }
+	say "GUARDED: $LIMIT seconds for checks and LAN confirmation. Backup/logs: $STATE"
+	say "Status: sh $STATE/installer.sh status"
+	say "Only after awaiting-lan-confirmation and testing Internet + DNS from LAN: sh $STATE/installer.sh confirm"
+	say "Immediate recovery before confirmation: sh $STATE/installer.sh rollback"
+}
+
+guard_command() {
+	load_state
+	case "$MODE" in
+		status)
+			say "Session: $STATE"; say "Result: $(result)"
+			say "Phase: $(cat "$STATE/phase")"
+			if pending; then say "Seconds left: $(( $(cat "$STATE/deadline") - $(uptime_seconds) ))"; fi
+			if [ -s "$STATE/rollback-reason" ]; then say "Recovery reason: $(cat "$STATE/rollback-reason")"; fi ;;
+		confirm)
+			[ -f "$STATE/health.ok" ] && pending && before_deadline || fail 'Not ready for confirmation or deadline expired.'
+			runtime_ok && check_snapshot && before_deadline || fail 'Runtime or configuration changed; recovery remains armed.'
+			touch "$STATE/confirm-request" || fail 'Cannot request final checks.'
+			say 'Rechecking HTTPS through each profile before committing...'
+			while pending && before_deadline; do sleep 1; done
+			[ "$(result)" = committed ] || fail 'Not confirmed. Check recovery status.'
+			finish_guard
+			say 'CONFIRMED. Taran is active until reboot; Taran autostart is off. Passwall2 boot settings unchanged.' ;;
+		rollback) recover manual || fail 'Recovery incomplete or already committed. Check status and logs.' ;;
+		__boot)
+			case "$(result)" in committed|rolled-back) finish_guard ;; *)
+				recover reboot-before-confirmation || {
+					(trap '' HUP; exec /bin/sh "$STATE/installer.sh" __watchdog) </dev/null >> "$STATE/guardian.log" 2>&1 &
+				} ;;
+			esac ;;
+		__watchdog) watchdog ;;
+		__worker) worker ;;
+		__probe) pending && probe_profile "$1" "$2" ;;
+	esac
+}
+
 [ "$(id -u)" = 0 ] || fail 'Run as root on the router.'
+case "$MODE" in
+	check|install) ;;
+	*) trap - EXIT; guard_command "$@"; exit $? ;;
+esac
 for tool in opkg ubus uci jsonfilter curl sha256sum tar stat df awk sed grep mktemp; do
 	command -v "$tool" >/dev/null 2>&1 || fail "Required command missing: $tool. Nothing installed."
 done
@@ -200,10 +787,11 @@ case "$board" in friendlyelec,nanopi-r6s) TARGET=r6s ;; glinet,gl-mt6000) TARGET
 printf '%s\n' "$firmware" | grep -Eq '^24\.10\.[0-9]+$' || fail 'Only OpenWrt/FriendlyWrt 24.10.x with opkg is supported. APK firmware is not supported.'
 case "$TARGET:$target" in r6s:rockchip/armv8|mt6000:mediatek/filogic) ;; *) fail 'Board and target platform do not match.' ;; esac
 [ -c /dev/net/tun ] && [ -d /sys/class/misc/tun ] || fail 'TUN is unavailable. No kernel modules will be installed automatically.'
-[ ! -e /etc/init.d/taran-update-recovery ] || fail 'Finish the pending safe-update recovery first.'
+[ ! -e "$HOOK" ] && [ ! -L "$HOOK" ] || fail 'Finish the pending safe-update recovery first.'
 for guard in /var/lock/taran-update-* /var/lock/taran-install-mt6000; do
 	[ ! -d "$guard" ] || fail 'Another Taran installer/update lock exists; inspect that transaction first.'
 done
+if [ "$GUARDED" = 1 ]; then pending_checks; guard_checks; fi
 ARCHITECTURES="$(opkg print-architecture)" || fail 'Cannot read package architectures.'
 runtime=0
 if command -v sing-box >/dev/null 2>&1; then
@@ -253,7 +841,7 @@ for id in $SELECTED; do
 	say "$NAME: ${current:-not installed} -> $VERSION ($ARCH)"
 	if [ "$FORCE" = 1 ] || ! installed "$NAME" || [ "$current" != "$VERSION" ]; then CHANGED="$CHANGED $id"; fi
 done
-if [ -z "$CHANGED" ]; then
+if [ -z "$CHANGED" ] && [ "$GUARDED" = 0 ]; then
 	say 'UP TO DATE. Profiles, flags and running connections were not changed.'
 	exit 0
 fi
@@ -262,8 +850,17 @@ set --
 for id in $CHANGED; do download_package "$id"; set -- "$@" "$WORK/$FILE"; done
 rm -f "$WORK/auth.conf"
 if [ "$FORCE" = 1 ]; then set -- --force-reinstall "$@"; fi
-opkg --noaction install "$@" > "$WORK/preflight.log" 2>&1 || fail 'opkg preflight failed. Nothing installed; check firmware dependencies.'
-if [ "$MODE" = check ]; then say 'CHECK PASSED: hardware, packages, SHA256, metadata and dependencies. Nothing installed.'; exit 0; fi
+if [ -n "$CHANGED" ]; then
+	opkg --noaction install "$@" > "$WORK/preflight.log" 2>&1 || fail 'opkg preflight failed. Nothing installed; check firmware dependencies.'
+else
+	say 'Packages already current; guarded handover does not require reinstallation.'
+	: > "$WORK/preflight.log"
+fi
+if [ "$GUARDED" = 1 ]; then
+	guard_checks
+	say 'Guard prerequisites checked. Live VPN probes and switching run only with install --guarded.'
+fi
+if [ "$MODE" = check ]; then say 'CHECK PASSED: hardware, dependencies and any required downloads. Nothing installed.'; exit 0; fi
 # Repeat checks after downloads; no configuration was changed during fetching.
 pending_checks
 STATE="$(mktemp -d /root/taran-github.XXXXXX)" || fail 'Cannot create persistent backup directory.'
@@ -282,7 +879,9 @@ if [ -f /etc/config/taran ]; then
 	disabled || fail 'Cannot disable Taran before installation.'
 	if [ -x /usr/sbin/taran ]; then /usr/sbin/taran stop >> "$STATE/install.log" 2>&1 || fail 'Cannot stop Taran safely.'; fi
 fi
-opkg install "$@" >> "$STATE/install.log" 2>&1 || fail 'Package installation failed.'
+if [ -n "$CHANGED" ]; then
+	opkg install "$@" >> "$STATE/install.log" 2>&1 || fail 'Package installation failed.'
+fi
 restore_profiles || fail 'Cannot restore saved profiles in the disabled state.'
 for id in $SELECTED; do
 	metadata "$id"
@@ -295,6 +894,12 @@ sing-box version | grep -Eq '^sing-box version 1\.(13|14)\.[0-9]+$' || fail 'sin
 MUTATING=0
 printf 'installed-disabled\n' > "$STATE/result"
 /etc/init.d/rpcd reload >> "$STATE/install.log" 2>&1 || say 'Reload rpcd manually if LuCI reports an RPC error.'
+if [ "$GUARDED" = 1 ]; then
+	pending_checks
+	guard_checks
+	start_guard
+	exit 0
+fi
 say "INSTALLED: Taran $(jget '@.version'). Profiles preserved; Taran and autostart are off, failure policy is direct."
 say "Backup/logs: $STATE"
 say 'Sign out of LuCI, sign in and refresh. Check profiles, turn off other VPNs, then enable Taran and Save & Apply.'

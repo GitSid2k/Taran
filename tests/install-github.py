@@ -41,6 +41,8 @@ elif name=='uname': print('x86_64' if mode=='cpu' else 'aarch64' if args==['-m']
 elif name=='df': print('Filesystem 1024-blocks Used Available Capacity Mounted\ntest 1000000 0 '+('10' if mode=='space' else '1000000')+' 0% /')
 elif name=='stat': print('0:'+oct(pathlib.Path(args[-1]).stat().st_mode & 0o777)[2:])
 elif name=='ubus':
+    if args[:3]==['call','service','delete']:
+        event('ubus service delete'); sys.exit(0)
     assert args==['call','system','board'], args
     gl=(root/'gl').exists()
     print(json.dumps({'board_name':'wrong' if mode=='board' else 'glinet,gl-mt6000' if gl else 'friendlyelec,nanopi-r6s',
@@ -58,9 +60,12 @@ elif name=='uci':
     args=[a for a in args if a!='-q']; operation=args[0]
     if operation=='changes':
         if mode=='pending': print('taran.global.active_node=unsaved')
+        if mode=='pending-pw' and args[1]=='passwall2': print('PRIVATE_EDIT')
     elif operation in ('commit','revert'): event('uci '+operation)
     elif operation=='get':
         fields=args[1].split('.'); data=load(fields[0])
+        if fields[1]=='@global[0]': fields[1]='global'
+        if fields[1]=='@defaults[0]': print('1' if mode=='flow' else '0'); sys.exit(0)
         for field in fields[1:]:
             if field not in data: sys.exit(1)
             data=data[field]
@@ -121,12 +126,44 @@ elif name=='opkg':
         (root/'pkgdb').write_text(json.dumps(db))
     else: raise AssertionError(args)
 elif name=='sing-box': print('sing-box version '+('1.12.0' if mode=='runtime' else '1.14.1'))
+elif name=='sync': pass
+elif name=='ip':
+    event('ip '+' '.join(args))
+    if 'del' in args: sys.exit(2)
+elif name=='nft':
+    event('nft '+' '.join(args))
+    if args[:2]==['-a','list']: print('comment "taran-tun-out" # handle 42\ncomment "passwall2" # handle 43')
+    if args==['list','tables'] and (root/'leftover').exists(): print('table inet taran')
+elif name=='passwall2':
+    event('passwall2 '+args[0])
+    marker=root/'pw-proc/101/cmdline'
+    if args==['stop']:
+        if mode!='pw-stuck': marker.unlink(missing_ok=True)
+        if mode=='pw-stop-error': sys.exit(1)
+    elif args==['restart']:
+        if mode=='retry' and not (root/'retry').exists():
+            (root/'retry').touch(); sys.exit(1)
+        if mode!='no-process' or (root/'permit-restart').exists():
+            marker.write_bytes((str(root)+'/tmp/etc/passwall2/bin/xray\0-c\0/acl_default.json\0').encode())
+    else: raise AssertionError(args)
 elif name=='taran':
     if args==['stop']:
+        if mode=='core-stop-error' and (root/'handover').exists(): sys.exit(1)
         data=load('taran'); data['global']['enabled']='0'; save('taran',data); event('taran stop')
-    elif args==['status']: print(json.dumps({'enabled_requested':load('taran')['global']['enabled']=='1'}))
+    elif args==['status']:
+        enabled=load('taran')['global']['enabled']=='1'
+        print(json.dumps({'enabled_requested':enabled,'runtime_ready':enabled and not (root/'lost').exists()}))
+    elif args==['validate']:
+        event('validate')
+        if mode=='validation-error': sys.exit(1)
+    elif args==['start']:
+        event('taran start'); (root/'handover').touch()
+        if mode=='start-error': sys.exit(1)
+        data=load('taran'); data['global']['enabled']='1'; save('taran',data)
     else: raise AssertionError(args)
-elif name=='taran-amneziawg-go': print('Taran 0.5.1 / amneziawg-go v3.1.20260828')
+elif name=='taran-amneziawg-go':
+    if args==['cleanup']: event('awg cleanup')
+    else: print('Taran 0.5.1 / amneziawg-go v3.1.20260828')
 elif name=='rpcd': event('rpcd '+ ' '.join(args))
 else: raise AssertionError((name,args))
 '''
@@ -141,7 +178,7 @@ def tar_bytes(files):
     return output.getvalue()
 
 
-class Install(unittest.TestCase):
+class InstallerFixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='taran-github-test-')
         self.addCleanup(self.tmp.cleanup)
@@ -167,8 +204,9 @@ class Install(unittest.TestCase):
         self.make_packages()
         text = SOURCE.read_text()
         text = text.replace('[ -c /dev/net/tun ]', '[ -f /dev/net/tun ]')
-        prefixes = ('/root/', '/tmp/', '/var/', '/etc/', '/dev/net/', '/sys/', '/proc/meminfo', '/usr/sbin/taran', '/usr/libexec/taran-amneziawg-go')
-        text = re.sub('|'.join(map(re.escape, prefixes)), lambda match: str(self.root) + match[0], text)
+        prefixes = ('/root/', '/tmp/', '/var/', '/etc/', '/dev/net/', '/sys/', '/proc/meminfo', '/usr/sbin/taran', '/usr/libexec/taran-amneziawg-go', '/lib/functions.sh', '/usr/lib/taran/', '/usr/share/libubox/')
+        text = re.sub(r'(?<!/proc)(?:' + '|'.join(map(re.escape, prefixes)) + ')',
+                      lambda match: str(self.root) + match[0], text)
         text = text.replace('PATH=/usr/sbin:/usr/bin:/sbin:/bin', 'PATH=' + str(self.root / 'bin') + ':/usr/bin:/bin')
         text = text.replace('require_free /root ', 'require_free ' + str(self.root / 'root') + ' ')
         text = text.replace('require_free /tmp ', 'require_free ' + str(self.root / 'tmp') + ' ')
@@ -216,6 +254,7 @@ class Install(unittest.TestCase):
         self.assertEqual(config['one'], self.original['one']); self.assertEqual(config['rule'], self.original['rule'])
         self.assertEqual([config['global'][key] for key in ('enabled', 'autostart', 'failure_policy')], ['0', '0', 'direct'])
 
+class Install(InstallerFixture):
     def test_upgrade_preserves_profiles_and_downloads_before_stopping(self):
         self.run_install(); self.assert_preserved_disabled()
         events = self.events(); self.assertLess(events.rindex('fetch '), events.index('taran stop'))
@@ -330,6 +369,283 @@ class Install(unittest.TestCase):
         finally:
             (self.root / 'release').touch()
             if process.poll() is None: process.terminate(); process.wait(timeout=20)
+
+
+class Guarded(InstallerFixture):
+    """Run the real session/guard logic, with an isolated router and probe double."""
+    def setUp(self):
+        super().setUp()
+        self.state = None
+        self.original['global'].update(enabled='0', autostart='0')
+        self.original['one']['enabled'] = '1'
+        self.config = self.root / 'etc/config/taran'
+        self.config.write_text(json.dumps(self.original))
+        self.passwall = json.dumps({'global': {'enabled': '1', 'node': 'PRIVATE_PASSWALL'}}).encode()
+        (self.root / 'etc/config/passwall2').write_bytes(self.passwall)
+        self.marker = self.root / 'pw-proc/101/cmdline'
+        self.marker.parent.mkdir(parents=True)
+        self.marker.write_bytes((str(self.root)+'/tmp/etc/passwall2/bin/xray\0-c\0/acl_default.json\0').encode())
+        for name in ('ip','nft','sync'): self.executable('bin/'+name)
+        self.executable('etc/init.d/passwall2')
+        self.hook = self.root / 'etc/init.d/taran-update-recovery'
+        self.lock = self.root / 'var/lock/taran-github-install'
+        rc = self.root / 'etc/rc.common'
+        rc.write_text('#!/bin/sh\n. "$1"\ncase "$2" in enable|disable) exit 0 ;; *) "$2" ;; esac\n')
+        rc.chmod(0o755)
+        (self.root/'lib').mkdir()
+        (self.root/'lib/functions.sh').write_text(r"""
+config_load() { :; }
+config_get() {
+    local v key="$3"
+    [ "$key" != TYPE ] || key='.type'
+    if [ "$key" = .type ]; then v="$(uci -q get "taran.$2")"
+    else v="$(uci -q get "taran.$2.$key")" || v="${4:-}"; fi
+    read -r "$1" <<EOF
+$v
+EOF
+}
+config_foreach() { "$1" rule; "$1" again; "$1" ignored; }
+""")
+        source = self.script.read_text().replace('/proc/[0-9]*/cmdline', str(self.root)+'/pw-proc/[0-9]*/cmdline')
+        source = source.replace('$(uptime_seconds) + 45', '$(uptime_seconds) + ${TARAN_FIXTURE_INTERVAL:-45}')
+        # Boot IDs, clocks, process groups and locks remain real Linux primitives.
+        if os.environ.get('TARAN_TEST_BUSYBOX'):
+            for tool in ('ash', 'setsid', 'timeout'):
+                path = self.root/'bin'/tool
+                path.write_text('#!/bin/sh\nexec '+shutil.which('busybox')+' '+tool+' "$@"\n')
+                path.chmod(0o755)
+            source = source.replace('/bin/sh', str(self.root / 'bin/ash'))
+        source = source.replace('[ "$(id -u)" = 0 ]', r"""
+probe_profile() {
+    printf 'probe %s %s\n' "$1" "$2" >> "$TARAN_FIXTURE_ROOT/events"
+    case "$TARAN_FIXTURE_MODE:$2" in
+      fail-before:before|fail-live:live|fail-monitor:monitor|fail-confirm:confirm) return 1 ;;
+      hang:before) sleep 60 ;;
+    esac
+    return 0
+}
+[ "$(id -u)" = 0 ]""")
+        self.script.write_text(source)
+
+    def command(self, *args, expected=0):
+        result = subprocess.run([*self.shell, str(self.script), *args], env=self.env,
+                                capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode, expected, (result.stdout, result.stderr))
+        self.assertNotIn('PRIVATE', result.stdout + result.stderr)
+        return result.stdout
+
+    def start(self, mode='', current=True):
+        self.env['TARAN_FIXTURE_MODE'] = mode
+        if current:
+            self.db.update({'taran-core': '0.5.3-r1', 'luci-app-taran': '0.5.3-r1'})
+            self.write_db()
+        output = self.command('install','--guarded','--timeout','180')
+        self.state = Path((self.root/'root/.taran-github-current').read_text().strip())
+        self.assertIn('GUARDED', output)
+        self.assertEqual(list((self.root/'tmp').iterdir()), [])
+
+    def value(self, name):
+        path = self.state/name
+        return path.read_text().strip() if path.exists() else ''
+
+    def wait(self, condition, seconds=35):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if condition(): return
+            time.sleep(.1)
+        self.fail((self.events()[-1200:], self.value('phase'), self.value('result'),
+                   self.value('guardian.log')[-500:], self.value('install.log')[-500:]))
+
+    def ready(self):
+        self.wait(lambda: (self.state/'health.ok').exists() or self.value('result'))
+        self.assertEqual(self.value('phase'), 'awaiting-lan-confirmation', self.value('install.log'))
+        self.assertTrue(self.hook.exists() and self.lock.exists())
+        self.assertFalse(self.marker.exists())
+
+    def recovered(self):
+        self.wait(lambda: self.value('result') == 'rolled-back' and not self.lock.exists())
+        self.assertTrue(self.marker.exists())
+        self.assertFalse(self.hook.exists())
+        self.assert_preserved_disabled()
+        self.assertEqual((self.root/'etc/config/passwall2').read_bytes(), self.passwall)
+        events = self.events()
+        self.assertLess(events.index('awg cleanup'), events.index('passwall2 restart'))
+        self.assertIn('delete rule inet fw4 forward handle 42', events)
+        self.assertNotIn('handle 43', events)
+        self.assertNotIn('passwall2 enable', events)
+        self.assertNotIn('passwall2 disable', events)
+
+    def tearDown(self):
+        if self.state and self.value('result') not in ('committed','rolled-back'):
+            self.command('rollback')
+            self.wait(lambda: self.value('result') == 'rolled-back')
+        if self.state:
+            self.wait(lambda: not self.lock.exists())
+
+    def test_preconditions_and_dry_run_never_switch(self):
+        self.assertIn('0.5.4', self.command('--version'))
+        self.assertIn('--guarded', self.command('--help'))
+        self.command('check','--guarded')
+        self.assertIn('preflight', self.events())
+        for mode in ('flow','pending-pw','checksum','preflight'):
+            self.env['TARAN_FIXTURE_MODE'] = mode
+            self.command('install','--guarded',expected=1)
+        self.env['TARAN_FIXTURE_MODE'] = ''
+        self.command('install','--guarded','--timeout','5',expected=1)
+        self.marker.unlink()
+        self.command('install','--guarded',expected=1)
+        self.assert_untouched()
+        self.assertNotIn('passwall2 stop', self.events())
+        self.assertFalse(self.hook.exists())
+
+    def test_reject_empty_or_disabled_profiles(self):
+        self.original['global'].update(routing_mode='rules', default_action='direct')
+        self.config.write_text(json.dumps(self.original))
+        self.command('install','--guarded',expected=1)
+        self.original['rule'].update(enabled='1', action='proxy')
+        self.original['one']['enabled']='0'
+        self.config.write_text(json.dumps(self.original))
+        self.command('install','--guarded',expected=1)
+        self.assert_untouched()
+
+    def test_install_then_confirm_with_distinct_used_profiles(self):
+        (self.root/'gl').touch()
+        self.original['global'].update(routing_mode='rules', default_action='proxy')
+        self.original['two'] = {'.type':'node','enabled':'1','protocol':'amneziawg'}
+        self.original['rule'].update(enabled='1', action='proxy', node='two')
+        self.original['again'] = self.original['rule'].copy()
+        self.original['ignored'] = {'enabled':'0','action':'proxy','node':'invalid'}
+        self.config.write_text(json.dumps(self.original))
+        self.start(current=False)
+        self.ready()
+        self.assertIn('awaiting-lan-confirmation', self.command('status'))
+        self.command('install','--guarded',expected=1)
+        self.command('confirm')
+        self.assertEqual(self.value('result'), 'committed')
+        self.assertFalse(self.hook.exists() or self.lock.exists())
+        self.assertEqual(json.loads(self.config.read_text())['global']['enabled'], '1')
+        events = self.events()
+        self.assertLess(events.index('install '), events.index('passwall2 stop'))
+        self.assertEqual([s for s in events.splitlines() if s.startswith('probe ')],
+                         ['probe one before','probe two before','probe one live','probe two live',
+                          'probe one confirm','probe two confirm'])
+        self.assertNotIn('passwall2 restart', events)
+        self.command('rollback',expected=1)
+
+    def test_current_packages_can_switch_and_recover_manually(self):
+        self.start('core-stop-error')
+        self.ready()
+        self.assertNotIn('install ', self.events())
+        self.command('rollback')
+        self.recovered()
+        self.command('confirm',expected=1)
+
+    def test_failures_restore_passwall2(self):
+        for mode in ('fail-before','fail-live','start-error','pw-stuck','pw-stop-error'):
+            with self.subTest(mode=mode):
+                (self.root/'events').write_text('')
+                self.start(mode)
+                self.recovered()
+                self.assertIn('failed-',self.value('rollback-reason'))
+                if mode in ('fail-before','pw-stuck','pw-stop-error'):
+                    self.assertNotIn('taran start',self.events())
+
+    def test_reboot_and_deadline_retry(self):
+        self.start('retry')
+        self.ready()
+        (self.state/'deadline').write_text('0\n')
+        self.command('confirm',expected=1)
+        self.recovered()
+        self.assertGreaterEqual(self.events().count('passwall2 restart'), 2)
+        self.start()
+        self.ready()
+        subprocess.run([str(self.hook),'boot'],check=True,env=self.env,timeout=30)
+        self.recovered()
+
+    def test_ssh_hangup_and_killed_worker_recover(self):
+        self.start('hang')
+        self.wait(lambda: 'probe one before' in self.events())
+        pid=int(self.value('worker.pid').split()[0])
+        os.kill(pid, signal.SIGHUP)
+        self.command('confirm',expected=1)
+        os.kill(pid, signal.SIGKILL)
+        self.recovered()
+
+    def test_successful_restart_without_process_does_not_finish_recovery(self):
+        self.start('no-process')
+        self.ready()
+        try:
+            (self.root/'lost').touch()
+            self.wait(lambda: self.value('phase')=='passwall2-restart-failed')
+            self.assertEqual(self.value('result'), 'rolling-back')
+            self.assertTrue(self.hook.exists() and self.lock.exists())
+            self.assertFalse(self.marker.exists())
+        finally:
+            (self.root/'permit-restart').touch()
+        self.recovered()
+        self.assertGreaterEqual(self.events().count('passwall2 restart'), 2)
+
+    def test_killed_guardian_is_replaced_and_recovers(self):
+        self.start()
+        self.ready()
+        os.kill(int(self.value('guardian.pid').split()[0]), signal.SIGKILL)
+        self.recovered()
+
+    def test_leftover_taran_firewall_keeps_recovery_armed(self):
+        self.start()
+        self.ready()
+        try:
+            (self.root/'leftover').touch()
+            (self.root/'lost').touch()
+            self.wait(lambda: self.value('phase')=='cleanup-incomplete')
+            self.assertEqual(self.value('result'), 'rolling-back')
+            self.assertTrue(self.hook.exists() and self.lock.exists() and self.marker.exists())
+        finally:
+            (self.root/'leftover').unlink(missing_ok=True)
+        self.recovered()
+        self.assertEqual(self.events().count('passwall2 restart'), 1)
+
+    def test_guarded_opkg_failure_keeps_existing_passwall_running(self):
+        self.env['TARAN_FIXTURE_MODE'] = 'install-failure'
+        self.command('install','--guarded',expected=1)
+        self.assertTrue(self.marker.exists())
+        self.assertNotIn('passwall2 stop',self.events())
+        self.assertNotIn('passwall2 restart',self.events())
+        self.assertFalse(self.hook.exists() or self.lock.exists())
+        self.assert_preserved_disabled()
+
+    def test_validation_rejection_does_not_restart_existing_passwall(self):
+        self.start('validation-error')
+        self.wait(lambda: self.value('result') == 'rolled-back' and not self.lock.exists())
+        self.assertTrue(self.marker.exists())
+        self.assertNotIn('passwall2 stop', self.events())
+        self.assertNotIn('passwall2 restart', self.events())
+        self.assertFalse(self.hook.exists())
+
+    def test_runtime_loss_and_config_change(self):
+        self.start()
+        self.ready()
+        (self.root/'lost').touch()
+        self.recovered()
+        (self.root/'lost').unlink()
+        self.start()
+        self.ready()
+        self.config.write_text(self.config.read_text()+'\n')
+        self.command('confirm',expected=1)
+        self.recovered()
+
+    def test_failed_real_connection_even_with_healthy_runtime(self):
+        self.env['TARAN_FIXTURE_INTERVAL']='3'
+        self.start('fail-monitor')
+        self.ready()
+        self.recovered()
+        self.assertIn('probe one monitor',self.events())
+        del self.env['TARAN_FIXTURE_INTERVAL']
+        self.start('fail-confirm')
+        self.ready()
+        self.command('confirm',expected=1)
+        self.recovered()
+        self.assertIn('probe one confirm',self.events())
 
 
 if __name__ == '__main__': unittest.main(verbosity=2)

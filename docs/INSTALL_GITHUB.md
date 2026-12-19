@@ -1,5 +1,10 @@
 # Установка и обновление Taran из GitHub по SSH
 
+Здесь описан обычный режим. Для пробного перехода с работающего Passwall2
+предназначен [режим с проверкой соединений и возвратом](GUARDED_054.md)
+в установщике 0.5.4. При переходе с Passwall2 используйте команды
+`check --guarded` и `install --guarded` из этой инструкции по пробному переходу.
+
 Один скрипт [`taran-install.sh`](../tools/router/taran-install.sh) определяет
 модель роутера, скачивает подходящие IPK из GitHub и проверяет их перед
 установкой. Текущий канал устанавливает **core/LuCI 0.5.3-r1 и AWG 0.5.1-r1**.
@@ -40,7 +45,7 @@ ssh -t "root@$Router" "sh /root/taran-install.sh install"
 ```
 
 На другом компьютере можно скачать `taran-install.sh` из
-[релиза установщика](https://github.com/GitSid2k/Taran/releases/tag/v0.5.3-installer.1)
+[релиза установщика](https://github.com/GitSid2k/Taran/releases/tag/v0.5.4-installer.1)
 после входа в GitHub и заменить локальный путь в `scp`.
 Установщик сохраняется в `/root`, поэтому после перезагрузки передавать его
 повторно не нужно. Архивы IPK на компьютер скачивать не требуется.
@@ -103,9 +108,9 @@ opkg update && opkg install curl ca-bundle
     --connect-timeout 15 --max-time 120 --max-filesize 65536 \
     --header 'Accept: application/vnd.github.raw+json' \
     --header 'X-GitHub-Api-Version: 2022-11-28' \
-    'https://api.github.com/repos/GitSid2k/Taran/contents/tools/router/taran-install.sh?ref=v0.5.3-installer.1' \
+    'https://api.github.com/repos/GitSid2k/Taran/contents/tools/router/taran-install.sh?ref=v0.5.4-installer.1' \
     --output "$taran_boot/taran-install.sh" || exit 1
-  printf '%s  %s\n' '7a4a1f8b0b6276656f6e857e276b24f75a9b8013fcac509c73498dcb86bfb2b3' "$taran_boot/taran-install.sh" | sha256sum -c - || exit 1
+  printf '%s  %s\n' 'c7ef3ae4f2d845166845ba7c31709c551919f3f4b0de1309243b212316ea7240' "$taran_boot/taran-install.sh" | sha256sum -c - || exit 1
   [ ! -L /root/taran-install.sh ] || exit 1
   cp "$taran_boot/taran-install.sh" /root/taran-install.sh || exit 1
   chmod 600 /root/taran-install.sh || exit 1
@@ -126,7 +131,7 @@ sh /root/taran-install.sh install
 новые версии автоматически. Неизвестная схема манифеста или новые неподдерживаемые
 зависимости потребуют нового установщика. Понижение версии запрещено.
 
-## Что происходит с соединениями и профилями
+## Что происходит с соединениями и профилями при обычной установке
 
 До запуска закройте формы LuCI, сохранив или отменив изменения. Не запускайте
 одновременно другой установщик или применение настроек. Зависимости

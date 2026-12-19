@@ -49,7 +49,7 @@ def serve(dns_log=None, certificate=None, key=None):
     if certificate:
         class Health(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                self.send_response(204); self.end_headers()
+                self.send_response(204 if self.path == '/generate_204' else 200); self.end_headers()
             def log_message(self, *_): pass
         health=http.server.HTTPServer(('0.0.0.0',18443),Health)
         context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -236,8 +236,8 @@ case "$1" in prepare) taran_prepare ;; run) taran_run ;; stop) taran_teardown ;;
                 (work/"fixture.sh").write_text(text)
             # Real updater profile probe. Only the public 204 endpoints are
             # redirected to our TLS server; SOCKS, credentials and sing-box are real.
-            updater=(project/'tools/router/taran-safe-update-0.5.0.sh').read_text()
-            updater=updater.split('[ "$(id -u)" = 0 ]',1)[0]
+            updater=(project/'tools/router/taran-install.sh').read_text()
+            updater=updater[updater.index('stamp() {'):updater.index('runtime_ok() {')]
             updater=updater.replace('. /lib/functions.sh', ':')
             updater=updater.replace('. /usr/share/libubox/jshn.sh', ':')
             updater=updater.replace('/usr/lib/taran/sing-box.sh',str(project/'packages/taran-core/files/usr/lib/taran/sing-box.sh'))
@@ -245,14 +245,33 @@ case "$1" in prepare) taran_prepare ;; run) taran_run ;; stop) taran_teardown ;;
             (work/'updater-functions.sh').write_text(updater)
             probe_wrapper=work/'probe-wrapper.sh'
             probe_wrapper.write_text(common.split('case "$1" in prepare)',1)[0] + '\n. ' + shlex.quote(str(work/'updater-functions.sh')) +
-                '\nexport PATH=' + shlex.quote(str(test_bin)) + ':$PATH\nSTATE=' + shlex.quote(str(work/'probe')) + '\nmkdir -p "$STATE"\nprobe_profile primary\n')
+                '\nexport PATH=' + shlex.quote(str(test_bin)) + ':$PATH\nSTATE=' + shlex.quote(str(work/'probe')) + '\nmkdir -p "$STATE"\nprobe_profile primary "${1:-before}"\n')
             curl_double=test_bin/'curl'
-            curl_double.write_text('#!/usr/bin/python3\nimport os,sys\nargs=["https://10.200.0.2:18443/generate_204" if a.startswith("https://") else a for a in sys.argv[1:]]\nos.execv("/usr/bin/curl",["curl","--cacert",' + repr(str(work/'cert.pem')) + ']+args)\n')
+            curl_double.write_text(f"""#!/usr/bin/python3
+import os,sys
+args=sys.argv[1:]
+assert args[0]=='-q' and args[-1].startswith('https://')
+mode=os.environ.get('TARAN_TEST_HTTPS')
+wrong=mode=='wrong-code' and 'cloudflare.com' in args[-1]
+args[-1]='https://10.200.0.2:18443/'+('portal' if wrong else 'generate_204')
+if mode=='untrusted':
+    # sing-box needs the private test CA. Only the HTTPS client must distrust it.
+    for name in ('SSL_CERT_FILE','SSL_CERT_DIR','CURL_CA_BUNDLE'): os.environ.pop(name,None)
+else: args[1:1]=['--cacert',{str(work/'cert.pem')!r}]
+os.execv('/usr/bin/curl',['curl']+args)
+""")
             curl_double.chmod(0o755)
             for index in (0,4):
                 fixture(*variants[index])
-                checked=run('bash',str(probe_wrapper),check=False)
-                assert checked.returncode==0, ('Updater probe failed',variants[index][0],(work/'probe/probe.log').read_text())
+                for stage in ('before','live'):
+                    checked=run('bash',str(probe_wrapper),stage,check=False)
+                    assert checked.returncode==0, ('Updater probe failed',variants[index][0],stage,checked.stderr)
+                    assert not (work/'probe/probe-path').exists()
+                    assert not (work/'probe/probe.pid').exists()
+            for mode in ('wrong-code','untrusted'):
+                checked=run('bash',str(probe_wrapper),'live',env=dict(os.environ,TARAN_TEST_HTTPS=mode),check=False)
+                assert checked.returncode!=0, ('Unexpected HTTPS success',mode)
+                assert not (work/'probe/probe-path').exists()
             broken=fixture(*variants[0]); broken['primary']['server_port']='1'; write_fixture(broken)
             assert run('bash',str(probe_wrapper),check=False).returncode!=0, 'Updater accepted an unreachable profile'
             # A healthy foreign listener must not conceal failure to bind our probe.
@@ -263,8 +282,22 @@ case "$1" in prepare) taran_prepare ;; run) taran_run ;; stop) taran_teardown ;;
             assert run('bash',str(probe_wrapper),check=False).returncode!=0, 'Foreign listener falsely confirmed a profile'
             assert foreign.poll() is None, 'Updater killed a foreign process'
             foreign.terminate(); foreign.wait(timeout=5)
+            temp=run('mktemp','-d','/tmp/taran-probe.XXXXXX').stdout.strip()
+            try:
+                owned=Path(temp)/'probe.json'
+                shutil.copyfile(foreign_config,owned)
+                orphan=spawn(str(binaries/'sing-box-1.14.1'),'run','-c',str(owned)); time.sleep(.3)
+                assert orphan.poll() is None
+                stamp=Path(f'/proc/{orphan.pid}/stat').read_text().split()[21]
+                (work/'probe/probe-path').write_text(temp+'\n')
+                (work/'probe/probe.pid').write_text(f'{orphan.pid} {stamp}\n')
+                run('busybox','ash','-c','. "$1"; STATE="$2"; clear_probe','ash',str(work/'updater-functions.sh'),str(work/'probe'))
+                orphan.wait(timeout=4)
+                assert not owned.exists() and not (work/'probe/probe.pid').exists()
+            finally:
+                shutil.rmtree(temp,ignore_errors=True)
             curl_double.unlink()
-            print('PASS safe updater: real HTTPS through VLESS/Hysteria2; unreachable profile and occupied probe port rejected',flush=True)
+            print('PASS guarded installer: VLESS/Hysteria2 HTTPS; HTTP 200, untrusted TLS, unreachable profile and occupied port rejected',flush=True)
             assert fetch().stdout == "192.168.88.2", "Baseline direct LAN route is broken"
             old_dns_code = 'import socket,ipaddress; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(1); s.bind(("192.168.88.2",55555)); s.connect(("192.168.88.1",53)); s.send(bytes.fromhex("1234010000010000000000000474657374076578616d706c650000010001"));\ntry: print(ipaddress.ip_address(s.recv(512)[-4:]))\nexcept OSError: print("BLOCKED")'
             assert ns(client.pid, "python3", "-c", old_dns_code).stdout.strip() == "198.51.100.55"
