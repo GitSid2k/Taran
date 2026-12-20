@@ -64,3 +64,20 @@ for interpreter in interpreters:
     for value in [' '.join(values + ['extra']), 'x' * 98305, 'geoip:ru', 'safe\n../unsafe', 'safe *', '$(echo unsafe)', ',; \n']:
         parse(value, valid=False)
     print('PASS bulk category parser, deduplication, invalid tokens and limits under ' + ' '.join(interpreter))
+
+    # Also exercise BusyBox awk, not just ash with a host-provided awk.
+    def entries(side, value, valid=True):
+        awk = 'awk() { busybox awk "$@"; }\n' if interpreter[0] == 'busybox' else ''
+        result = subprocess.run([*interpreter, '-c', awk + validation + '\ntaran_list_entries "$1" "$2"', 'test', side, value],
+                                text=True, capture_output=True, timeout=5)
+        assert (result.returncode == 0) == valid, (side, result.returncode, result.stderr)
+        return result.stdout.split()
+    assert entries('domain', '# ignore\r\nGeoSite:OpenAI;domain:Example.org, full:test.org cdn keyword:CDN') == [
+        'geosite:openai', 'domain:example.org', 'full:test.org', 'keyword:cdn']
+    assert entries('ip', 'geoip:ru 192.0.2.1,192.0.2.0/24 ::/0 2001:db8::1') == [
+        'geoip:ru', 'ip_cidr:192.0.2.1', 'ip_cidr:192.0.2.0/24', 'ip_cidr:::/0', 'ip_cidr:2001:db8::1']
+    for item in ['geoip:ru', 'https://example.org', 'full:', 'example..org', 'a.', 'geosite:../x', '123.0.0.1', '$(id)']:
+        entries('domain', item, valid=False)
+    for item in ['1.2.3.4/', '256.1.2.3', '::/129', ':::', '1::2::3', ':1:2:3:4:5:6:7', '0.0.0.0/00', 'geosite:test']:
+        entries('ip', item, valid=False)
+    print('PASS mixed destination grammar under ' + ' '.join(interpreter))

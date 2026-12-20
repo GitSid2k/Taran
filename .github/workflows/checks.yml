@@ -18,6 +18,7 @@ jobs:
       - run: node tests/check.mjs
       - run: node --test tests/awg-import.mjs
       - run: node --test tests/luci-apply.mjs
+      - run: sh tests/pppoe-rules.sh
       - run: python3 tests/rpc-apply.py
       - run: python3 tests/install-github.py
       - run: python3 tests/install-mt6000.py

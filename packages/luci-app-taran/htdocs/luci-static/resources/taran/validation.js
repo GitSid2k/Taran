@@ -8,6 +8,34 @@ function uint(value, min, max) {
 	return /^[0-9]{1,5}$/.test(value) && Number(value) >= min && Number(value) <= max;
 }
 
+// Same grammar as taran_rule_entries. Bare domain text follows Passwall 2
+// (substring). Legacy unprefixed *categories* never go through that path.
+function ipv4(s) {
+	var octets = s.split('.');
+	return octets.length === 4 && octets.every(function(p) {
+		return /^(0|[1-9][0-9]{0,2})$/.test(p) && Number(p) <= 255;
+	});
+}
+function network(s) {
+	var parts = s.split('/'), address = parts[0], v6 = address.includes(':');
+	if (parts.length > 2 || (parts.length === 2 &&
+		(!/^(0|[1-9][0-9]{0,2})$/.test(parts[1]) || Number(parts[1]) > (v6 ? 128 : 32)))) return false;
+	if (!v6) return ipv4(address);
+	var halves = address.split('::');
+	if (halves.length > 2) return false;
+	var groups = halves.flatMap(function(half) { return half ? half.split(':') : []; });
+	return (halves.length === 2 ? groups.length < 8 : groups.length === 8) &&
+		groups.every(function(g) { return /^[a-f0-9]{1,4}$/.test(g); });
+}
+function domainName(s) {
+	return s.length <= 253 && !/^[0-9.]+$/.test(s) && s.split('.').every(function(part) {
+		return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part);
+	});
+}
+function listText(value) {
+	return Array.isArray(value) ? value.join('\n') : String(value || '');
+}
+
 return baseclass.extend({
 	profile: function(values) {
 		var errors = {}, v = Object.assign({ tls_mode: 'tls', transport: 'tcp', tls_fingerprint: 'chrome', tls_insecure: '0' }, values);
@@ -61,13 +89,71 @@ return baseclass.extend({
 		if (values.length > 1024) return { values: [], error: _('В одном правиле допускается до 1024 разных категорий.') };
 		return { values: values, error: null };
 	},
+	ruleLists: function(rule) {
+		if (rule.kind === 'mixed') return { domain_list: listText(rule.domain_list), ip_list: listText(rule.ip_list) };
+		var kind = rule.kind || 'geosite', parsed = this.categories(rule.category, kind);
+		// Keep malformed drafts visible for correction. Never reinterpret them
+		// as valid domain keywords on a simple enable/disable.
+		var text = parsed.error ? listText(rule.category) : parsed.values.map(function(v) { return kind + ':' + v; }).join('\n');
+		return { domain_list: kind === 'geoip' ? '' : text, ip_list: kind === 'geoip' ? text : '' };
+	},
+	entries: function(value, ip) {
+		var text = listText(value), entries = [], seen = new Set(), sets = 0;
+		if (new Blob([text]).size > 98304) return { error: _('Поле превышает 96 КиБ.') };
+		var lines = text.split(/\r\n?|\n/);
+		for (var i = 0; i < lines.length; i++) {
+			var line = lines[i].replace(/^[ \t]+|[ \t]+$/g, '');
+			if (!line || line.startsWith('#')) continue;
+			var tokens = line.split(/[ \t,;]+/).filter(Boolean);
+			for (var j = 0; j < tokens.length; j++) {
+				if (/[^\x21-\x7e]/.test(tokens[j])) return { error: _('Строка ') + (i + 1) + _('. Для международных имён используйте Punycode.') };
+				var item = tokens[j].toLowerCase(), prefix = ip ? 'geoip:' : 'geosite:';
+				var geo = item.startsWith(prefix), valid;
+				if (geo) valid = /^[a-z0-9][a-z0-9@!_-]{0,79}$/.test(item.slice(prefix.length));
+				else if (ip) valid = network(item);
+				else {
+					if (!item.includes(':')) item = 'keyword:' + item;
+					valid = /^(domain|full|keyword):/.test(item) && domainName(item.slice(item.indexOf(':') + 1));
+				}
+				if (!valid) return { error: _('Строка ') + (i + 1) + _(', элемент ') + (j + 1) +
+					(ip ? _('. Ожидается IP, сеть CIDR или geoip:имя.') : _('. Ожидается имя без URL, domain:, full:, keyword: или geosite:.')) };
+				if (seen.has(item)) continue;
+				seen.add(item);
+				entries.push(item);
+				if (geo) sets++;
+				if (entries.length > 1024) return { error: _('Не более 1024 разных записей в поле.') };
+			}
+		}
+		return { values: entries, sets: sets };
+	},
+	// Keep single-family categories in the old format where possible.
+	ruleStorage: function(domains, ips) {
+		var d = this.entries(domains, false), p = this.entries(ips, true);
+		if (!d.error && !p.error && !/#/.test(domains + ips)) {
+			var only = d.values.length ? d : p, kind = d.values.length ? 'geosite' : 'geoip';
+			if (only.sets && only.sets === d.values.length + p.values.length)
+				return { kind: kind, category: only.values.map(function(t) { return t.slice(kind.length + 1); }).join(' ') };
+		}
+		return { kind: 'mixed', domain_list: domains, ip_list: ips };
+	},
 	rule: function(v, profiles) {
 		var errors = {};
 		if (v.enabled !== '1') return errors;
-		if (!['geosite', 'geoip'].includes(v.kind || 'geosite')) errors.kind = _('Выберите geosite или geoip.');
-		var categories = this.categories(v.category, v.kind || 'geosite');
-		if (categories.error || !categories.values.length)
-			errors.category = categories.error || _('Добавьте хотя бы одну категорию: youtube, category-ads-all или ru.');
+		if (v.kind === 'mixed') {
+			var d = this.entries(v.domain_list, false), p = this.entries(v.ip_list, true);
+			if (d.error) errors.domain_list = d.error;
+			if (p.error) errors.ip_list = p.error;
+			if (!d.error && !p.error) {
+				if (!d.values.length && !p.values.length) errors.domain_list = _('Добавьте хотя бы один домен, IP или категорию.');
+				if (d.sets + p.sets > 1024) errors.ip_list = _('Всего допускается до 1024 наборов GeoSite и GeoIP.');
+			}
+		}
+		else {
+			if (!['geosite', 'geoip'].includes(v.kind || 'geosite')) errors.kind = _('Неизвестный тип правила.');
+			var categories = this.categories(v.category, v.kind || 'geosite');
+			if (categories.error || !categories.values.length)
+				errors.category = categories.error || _('Добавьте хотя бы одну категорию.');
+		}
 		if (!['direct', 'block', 'proxy'].includes(v.action || 'direct')) errors.action = _('Выберите действие правила.');
 		if (v.action === 'proxy') {
 			var result = this.active('1', v.node, profiles);
@@ -81,9 +167,17 @@ return baseclass.extend({
 		return node && node.enabled === '1' ? true : _('Выберите существующий профиль с отметкой «Готов к выбору».');
 	},
 	choices: function(profiles, selected) {
-		var result = [['', _('Не выбран')]];
+		var result = [['', _('Не выбран')]], labels = new Map(), ports = new Map();
 		profiles.forEach(function(node) {
-			result.push([node['.name'], (node.label || node['.name']) + (node.enabled === '1' ? '' : _(' (черновик)'))]);
+			var label = node.label || node['.name'], key = label + ':' + node.server_port;
+			labels.set(label, (labels.get(label) || 0) + 1);
+			ports.set(key, (ports.get(key) || 0) + 1);
+		});
+		profiles.forEach(function(node) {
+			var label = node.label || node['.name'];
+			if (labels.get(label) > 1)
+				label += ' · ' + (node.server_port && ports.get(label + ':' + node.server_port) === 1 ? node.server_port : node['.name']);
+			result.push([node['.name'], label + (node.enabled === '1' ? '' : _(' (черновик)'))]);
 		});
 		if (selected && !profiles.some(function(node) { return node['.name'] === selected; }))
 			result.push([selected, _('Удалённый профиль — выберите другой')]);

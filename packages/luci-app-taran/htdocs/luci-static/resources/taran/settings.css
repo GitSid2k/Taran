@@ -1,0 +1,57 @@
+/* Keep LuCI theme colours and native buttons, including in dark themes. */
+#cbi-taran .taran-prefixes {
+	display: flex;
+	align-items: center;
+	gap: .4em;
+	flex-wrap: wrap;
+	margin: .4em 0;
+}
+#cbi-taran .taran-preview, #cbi-taran td[data-name="remarks"] {
+	overflow-wrap: anywhere;
+	white-space: normal;
+}
+#cbi-taran-rule select { max-width: 18em; }
+#cbi-taran .cbi-value-field select { max-width: 100%; }
+#cbi-taran textarea { box-sizing: border-box; resize: vertical; }
+@media (max-width: 760px) {
+	#cbi-taran .cbi-tabmenu { display: flex; flex-wrap: wrap; margin-inline: 0; }
+	#cbi-taran .cbi-value { display: block; margin-bottom: 1em; }
+	#cbi-taran .cbi-value.hidden { display: none; }
+	#cbi-taran .cbi-value label.cbi-value-title {
+		display: block;
+		float: none;
+		width: auto;
+		text-align: left;
+		padding: 0 0 .35em;
+	}
+	#cbi-taran .cbi-value .cbi-value-field { margin: 0; min-width: 0; }
+	#cbi-taran .cbi-value-field :is(select, input) { max-width: 100%; box-sizing: border-box; }
+	#cbi-taran .cbi-tblsection :is(table, tbody) { display: block; width: 100%; }
+	#cbi-taran .cbi-tblsection .cbi-section-table-titles { display: none; }
+	#cbi-taran .cbi-tblsection .cbi-section-table-row {
+		display: block;
+		border-top: 1px solid var(--border-color-medium, currentColor);
+		padding-block: .5em;
+	}
+	#cbi-taran .cbi-tblsection .tr .td {
+		display: block;
+		width: auto;
+		padding: .35em;
+		border: 0;
+		margin: 0;
+		overflow-wrap: anywhere;
+	}
+	#cbi-taran .cbi-tblsection .tr .td[data-title] {
+		display: grid;
+		grid-template-columns: 36% minmax(0, 1fr);
+		gap: .6em;
+		align-items: center;
+		white-space: normal;
+	}
+	#cbi-taran .cbi-tblsection .tr .td[data-title]::before {
+		content: attr(data-title);
+		font-weight: 600;
+	}
+	#cbi-taran .cbi-tblsection .td.cbi-section-actions > div { justify-content: flex-end; flex-wrap: wrap; }
+	#cbi-taran .taran-prefixes .cbi-button { min-height: 34px; }
+}

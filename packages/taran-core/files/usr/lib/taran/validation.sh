@@ -59,6 +59,87 @@ taran_categories() {
 		}'
 }
 
+# Parse one destination list. Only canonical, shell-safe tokens leave awk.
+# The reader never evaluates user data or uses it as an awk program.
+taran_list_entries() {
+	[ "${#2}" -le 98304 ] || return 1
+	printf '%s\n' "$2" | LC_ALL=C awk -v side="$1" '
+		function ipv4(s, p,n,k) {
+			n=split(s,p,/[.]/)
+			if (n!=4) return 0
+			for (k=1;k<=n;k++)
+				if (p[k] !~ /^(0|[1-9][0-9]*)$/ || length(p[k])>3 || p[k]+0>255) return 0
+			return 1
+		}
+		function groups(s, p,n,k) {
+			if (!length(s)) return 0
+			n=split(s,p,":")
+			for (k=1;k<=n;k++) if (p[k] !~ /^[a-f0-9]+$/ || length(p[k])>4) return -1
+			return n
+		}
+		function network(s, a,n,v6,j,left,right) {
+			n=split(s,a,"/")
+			v6=index(a[1],":")
+			if (n>2 || (n==2 && (a[2] !~ /^(0|[1-9][0-9]*)$/ || length(a[2])>3 || a[2]+0>(v6 ? 128 : 32)))) return 0
+			if (!v6) return ipv4(a[1])
+			j=index(a[1],"::")
+			if (!j) return groups(a[1])==8
+			left=groups(substr(a[1],1,j-1))
+			right=groups(substr(a[1],j+2))
+			return left>=0 && right>=0 && left+right<8
+		}
+		function domain(s, p,n,k) {
+			if (length(s)>253 || s ~ /^[0-9.]+$/) return 0
+			n=split(s,p,/[.]/)
+			for (k=1;k<=n;k++)
+				if (p[k] !~ /^[a-z0-9][a-z0-9-]*$/ || p[k] ~ /-$/ || length(p[k])>63) return 0
+			return n>0
+		}
+		BEGIN { RS="[\r\n]+"; FS="[ \t,;]+"; prefix=(side=="ip" ? "geoip:" : "geosite:") }
+		/^[ \t]*#/ { next }
+		{
+			for (i=1;i<=NF;i++) {
+				if (!length($i)) continue
+				t=tolower($i)
+				if (index(t,prefix)==1) {
+					name=substr(t,length(prefix)+1)
+					if (length(name)>80 || name !~ /^[a-z0-9][a-z0-9@!_-]*$/) exit 1
+				} else if (side=="ip") {
+					if (!network(t)) exit 1
+					t="ip_cidr:" t
+				} else {
+					if (!index(t,":")) t="keyword:" t
+					if (t !~ /^(domain|full|keyword):/ || !domain(substr(t,index(t,":")+1))) exit 1
+				}
+				if (!(t in seen)) {
+					if (++count>1024) exit 1
+					seen[t]=1
+					print t
+				}
+			}
+		}'
+}
+
+# Unified, typed input for validation, SRS collection and both rule pipelines.
+taran_rule_entries() {
+	local kind value domains ips names name
+	config_get kind "$1" kind geosite
+	case "$kind" in
+		geosite|geoip)
+			config_get value "$1" category
+			names="$(taran_categories "$kind" "$value")" || return 1
+			for name in $names; do printf '%s:%s\n' "$kind" "$name"; done ;;
+		mixed)
+			config_get value "$1" domain_list
+			domains="$(taran_list_entries domain "$value")" || return 1
+			config_get value "$1" ip_list
+			ips="$(taran_list_entries ip "$value")" || return 1
+			[ -n "$domains$ips" ] || return 1
+			printf '%s\n%s\n' "$domains" "$ips" ;;
+		*) return 1 ;;
+	esac
+}
+
 taran_validate_rule() {
 	local section="$1" enabled kind category categories tag action node
 	config_get enabled "$section" enabled 0
@@ -67,11 +148,11 @@ taran_validate_rule() {
 	TARAN_RULE_COUNT=$((TARAN_RULE_COUNT + 1))
 	[ "$TARAN_RULE_COUNT" -le 64 ] || taran_error "$section" too_many_rules "At most 64 enabled rules are supported."
 	config_get kind "$section" kind geosite
-	case "$kind" in geosite|geoip) ;; *) taran_error "$section.kind" invalid_rule_kind "Choose geosite or geoip." ;; esac
-	config_get category "$section" category
-	if categories="$(taran_categories "$kind" "$category")"; then
+	case "$kind" in geosite|geoip|mixed) ;; *) taran_error "$section.kind" invalid_rule_kind "Unknown destination list type." ;; esac
+	if categories="$(taran_rule_entries "$section")"; then
 		for category in $categories; do
-			tag="$kind-$category"
+			case "$category" in geosite:*|geoip:*) ;; *) continue ;; esac
+			tag="${category%%:*}-${category#*:}"
 			case " $TARAN_CATEGORY_SEEN " in *" $tag "*) continue ;; esac
 			TARAN_CATEGORY_SEEN="$TARAN_CATEGORY_SEEN $tag"
 			TARAN_CATEGORY_TOTAL=$((TARAN_CATEGORY_TOTAL + 1))
@@ -80,6 +161,8 @@ taran_validate_rule() {
 				break
 			fi
 		done
+	elif [ "$kind" = mixed ]; then
+		taran_error "$section" invalid_destinations "Check domain and IP lists. Enter at least one valid destination, up to 1024 entries and 96 KiB per list."
 	else
 		taran_error "$section.category" invalid_category "Enter 1 to 1024 category names, separated by whitespace, commas or semicolons. Use only the selected type prefix. Maximum input: 96 KiB."
 	fi
@@ -216,7 +299,7 @@ taran_validate() {
 	json_add_boolean valid "$valid"
 	json_add_array warnings
 	json_add_string "" "Installation disables Taran and autostart. Blocking on backend failure is optional; direct access is the default."
-	json_add_string "" "Router traffic and rule-set downloads use WAN. In rules mode geosite DNS follows its profile; GeoIP uses the default DNS."
+	json_add_string "" "Router traffic and rule-set downloads use WAN. In rules mode DNS follows domain rules. IP-only criteria do not select DNS."
 	json_close_array
 	json_dump
 	[ "$valid" -eq 1 ]

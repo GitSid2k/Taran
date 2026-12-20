@@ -7,14 +7,13 @@ taran_node_tag() {
 }
 
 taran_collect_rule_set() {
-	local section="$1" enabled kind category categories tag
+	local section="$1" enabled category categories tag
 	config_get enabled "$section" enabled 0
 	[ "$enabled" = 1 ] || return 0
-	config_get kind "$section" kind geosite
-	config_get category "$section" category
-	categories="$(taran_categories "$kind" "$category")" || return 1
+	categories="$(taran_rule_entries "$section")" || { TARAN_RULE_INVALID=1; return 1; }
 	for category in $categories; do
-		tag="$kind-$category"
+		case "$category" in geosite:*|geoip:*) ;; *) continue ;; esac
+		tag="${category%%:*}-${category#*:}"
 		case " $TARAN_RULE_SETS " in *" $tag "*) ;; *) TARAN_RULE_SETS="$TARAN_RULE_SETS $tag" ;; esac
 	done
 }
@@ -22,8 +21,10 @@ taran_collect_rule_set() {
 taran_collect_rule_sets() {
 	local mode
 	TARAN_RULE_SETS=''
+	TARAN_RULE_INVALID=0
 	config_get mode global routing_mode global
 	[ "$mode" != rules ] || config_foreach taran_collect_rule_set rule
+	[ "$TARAN_RULE_INVALID" = 0 ]
 }
 
 taran_render_rule_set() {
@@ -33,31 +34,58 @@ taran_render_rule_set() {
 	json_close_object
 }
 
+# Emit adjacent alternatives with the same action so a local destination
+# never depends on also matching a downloaded set, or vice versa.
 taran_render_rule() {
-	local section="$1" dns_rule="${2:-0}" enabled kind category categories action node
+	local section="$1" dns_rule="${2:-0}" enabled entries item action node
+	local sets='' exact='' suffix='' keywords='' ips='' field values value
 	config_get enabled "$section" enabled 0
 	[ "$enabled" = 1 ] || return 0
-	config_get kind "$section" kind geosite
-	[ "$dns_rule" != 1 ] || [ "$kind" = geosite ] || return 0
-	config_get category "$section" category
-	categories="$(taran_categories "$kind" "$category")" || return 1
+	entries="$(taran_rule_entries "$section")" || { TARAN_RULE_INVALID=1; return 1; }
+	for item in $entries; do
+		if [ "$dns_rule" = 1 ]; then
+			case "$item" in geoip:*|ip_cidr:*) continue ;; esac
+		fi
+		value="${item#*:}"
+		case "$item" in
+			geosite:*|geoip:*) sets="$sets ${item%%:*}-$value" ;;
+			full:*) exact="$exact $value" ;;
+			domain:*) suffix="$suffix $value" ;;
+			keyword:*) keywords="$keywords $value" ;;
+			ip_cidr:*) ips="$ips $value" ;;
+		esac
+	done
 	config_get action "$section" action direct
-	json_add_object ""
-	case "$categories" in
-		*' '*)
-			json_add_array rule_set
-			for category in $categories; do json_add_string "" "$kind-$category"; done
-			json_close_array ;;
-		*) json_add_string rule_set "$kind-$categories" ;;
-	esac
-	if [ "$action" = block ]; then
-		json_add_string action reject
-	else
-		json_add_string action route
-		if [ "$action" = proxy ]; then config_get node "$section" node; action="$(taran_node_tag "$node")"; fi
-		if [ "$dns_rule" = 1 ]; then json_add_string server "dns-$action"; else json_add_string outbound "$action"; fi
+	if [ "$action" = proxy ]; then
+		config_get node "$section" node
+		action="$(taran_node_tag "$node")"
 	fi
-	json_close_object
+	for field in rule_set domain domain_suffix domain_keyword ip_cidr; do
+		case "$field" in
+			rule_set) values="$sets" ;;
+			domain) values="$exact" ;;
+			domain_suffix) values="$suffix" ;;
+			domain_keyword) values="$keywords" ;;
+			ip_cidr) values="$ips" ;;
+		esac
+		[ -n "$values" ] || continue
+		values="${values# }"
+		json_add_object ""
+		case "$values" in
+			*' '*)
+				json_add_array "$field"
+				for value in $values; do json_add_string "" "$value"; done
+				json_close_array ;;
+			*) json_add_string "$field" "$values" ;;
+		esac
+		if [ "$action" = block ]; then
+			json_add_string action reject
+		else
+			json_add_string action route
+			if [ "$dns_rule" = 1 ]; then json_add_string server "dns-$action"; else json_add_string outbound "$action"; fi
+		fi
+		json_close_object
+	done
 }
 
 taran_render_dns_node() {
@@ -80,7 +108,7 @@ taran_render() {
 	config_get final_action global default_action proxy
 	[ "$mode" = rules ] || final_action=proxy
 	if [ "$final_action" = proxy ]; then [ -n "$node" ] || return 1; fi
-	taran_collect_rule_sets
+	taran_collect_rule_sets || return 1
 	config_get ipv6 global ipv6_policy block
 	config_get dns global dns_server 9.9.9.9
 	config_get bootstrap global bootstrap_dns 1.1.1.1
@@ -159,6 +187,7 @@ taran_render() {
 	if [ "$final_action" = block ]; then json_add_object ""; json_add_string action reject; json_close_object; fi
 	json_close_array
 	json_close_object
+	[ "$TARAN_RULE_INVALID" = 0 ] || return 1
 	json_dump
 }
 

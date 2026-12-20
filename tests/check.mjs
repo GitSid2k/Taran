@@ -246,6 +246,7 @@ test('AWG geo rules select independent marked interfaces; unused AWG profiles ar
 	config.global.routing_mode = 'rules';
 	config.video = { TYPE: 'rule', enabled: '1', kind: 'geosite', category: 'youtube', action: 'proxy', node: 'backup' };
 	config.country = { TYPE: 'rule', enabled: '1', kind: 'geoip', category: 'ru', action: 'proxy', node: 'primary' };
+	config.chat = { TYPE: 'rule', enabled: '1', kind: 'mixed', domain_list: 'domain:chat.example', ip_list: '192.0.2.1', action: 'proxy', node: 'backup' };
 	const result = backend(config, 'render');
 	assert.deepEqual(result.outbounds, [
 		{ type: 'direct', tag: 'proxy', bind_interface: 'tawg0', routing_mark: 20270 },
@@ -255,6 +256,8 @@ test('AWG geo rules select independent marked interfaces; unused AWG profiles ar
 	assert.ok(result.route.rules.some(r => r.rule_set === 'geosite-youtube' && r.outbound === 'node-backup'));
 	assert.ok(result.route.rules.some(r => r.rule_set === 'geoip-ru' && r.outbound === 'proxy'));
 	assert.ok(result.dns.servers.some(s => s.detour === 'node-backup'));
+	assert.ok(result.dns.rules.some(r => r.domain_suffix === 'chat.example' && r.server === 'dns-node-backup'));
+	assert.ok(result.route.rules.some(r => r.ip_cidr === '192.0.2.1' && r.outbound === 'node-backup'));
 	assert.ok(!result.dns.servers.some(s => s.detour === 'node-unused'));
 });
 
@@ -372,6 +375,51 @@ test('category limits count distinct sets across enabled rules and retain old si
 		config.bulk.category = category;
 		hasError(backend(config, 'validate', 1), 'invalid_category');
 	}
+});
+test('mixed destinations are adjacent alternatives, preserving legacy priority, DNS and actions', () => {
+	const config = enabledProfile();
+	config.global.routing_mode = 'rules';
+	config.backup = { ...config.primary, protocol: 'hysteria2' };
+	config.old = { TYPE: 'rule', enabled: '1', kind: 'geosite', category: 'legacy', action: 'direct' };
+	config.mixed = { TYPE: 'rule', enabled: '1', kind: 'mixed', action: 'proxy', node: 'backup',
+		domain_list: '# example\r\ngeosite:OpenAI, domain:Example.org; full:api.example.org\nExample keyword:example geosite:openai',
+		ip_list: 'geoip:US, 192.0.2.9 2001:db8::/32; 192.0.2.9' };
+	config.ip = { TYPE: 'rule', enabled: '1', kind: 'mixed', ip_list: '192.0.2.0/24', action: 'block' };
+	config.last = { ...config.old, category: 'openai', action: 'block' };
+	config.draft = { ...config.mixed, enabled: '0', domain_list: 'bad*' };
+	assert.equal(backend(config).valid, true);
+	const rendered = backend(config, 'render');
+	assert.deepEqual(rendered.route.rule_set.map(r => r.tag), ['geosite-legacy', 'geosite-openai', 'geoip-us']);
+	const domains = [{ domain: 'api.example.org' }, { domain_suffix: 'example.org' }, { domain_keyword: 'example' }];
+	assert.deepEqual(rendered.route.rules.slice(5), [
+		{ rule_set: 'geosite-legacy', action: 'route', outbound: 'direct' },
+		...[{ rule_set: ['geosite-openai', 'geoip-us'] }, ...domains, { ip_cidr: ['192.0.2.9', '2001:db8::/32'] }]
+			.map(match => ({ ...match, action: 'route', outbound: 'node-backup' })),
+		{ ip_cidr: '192.0.2.0/24', action: 'reject' },
+		{ rule_set: 'geosite-openai', action: 'reject' }
+	]);
+	assert.deepEqual(rendered.dns.rules, [
+		{ rule_set: 'geosite-legacy', action: 'route', server: 'dns-direct' },
+		...[{ rule_set: 'geosite-openai' }, ...domains].map(match => ({ ...match, action: 'route', server: 'dns-node-backup' })),
+		{ rule_set: 'geosite-openai', action: 'reject' }
+	]);
+	config.global.routing_mode = 'global';
+	const global = backend(config, 'render');
+	assert.deepEqual(global.route.rule_set, []);
+	assert.deepEqual(global.dns.rules, []);
+	assert.equal(global.route.rules.length, 2);
+});
+test('destination lists cannot inject commands, select untrusted sources or turn empty into catch-all', () => {
+	const config = enabledProfile();
+	const invalid = [
+		{ domain_list: '# empty' }, { domain_list: 'safe.test;https://bad' }, { domain_list: 'geoip:us' },
+		{ domain_list: 'domain:*.bad' }, { domain_list: 'geosite:../bad' }, { domain_list: '$(id)' },
+		{ ip_list: 'geosite:ru' }, { ip_list: '1.2.3.4/33' }, { ip_list: ':::/64' }, { ip_list: '256.1.2.3' }
+	];
+	invalid.forEach((fields, i) => { config['bad' + i] = { TYPE: 'rule', kind: 'mixed', enabled: '1', ...fields }; });
+	const result = backend(config, 'validate', 1);
+	assert.equal(result.errors.filter(e => e.code === 'invalid_destinations').length, invalid.length);
+	assert.doesNotMatch(JSON.stringify(result), /safe\.test|\$\(id\)/);
 });
 test('firewall generation confines LAN, blocks bypass and intercepts TCP/UDP DNS', () => {
 	const output = shell(". tests/support/runtime.sh\n. packages/taran-core/files/usr/lib/taran/validation.sh\n. packages/taran-core/files/usr/lib/taran/runtime.sh\ntaran_firewall_render br-lan block block\n");

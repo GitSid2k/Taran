@@ -64,6 +64,13 @@ export function luciChecks(test) {
 		for (const device of ['', 'lo', 'taran0', 'bad;name', 'a'.repeat(16)]) assert.notEqual(validation.device(device), true);
 		assert.equal(validation.device('br-lan.10'), true);
 	});
+	test('duplicate profile captions use ports or stable UCI names without disclosing credentials', () => {
+		const first = { '.name': 'aaa', enabled: '1', protocol: 'amneziawg', label: 'AWG', server_port: '51001', awg_config: 'DO_NOT_SHOW' };
+		const other = { ...first, '.name': 'bbb', server_port: '51002' };
+		assert.deepEqual(validation.choices([first, other]).slice(1), [['aaa', 'AWG · 51001'], ['bbb', 'AWG · 51002']]);
+		other.server_port = first.server_port;
+		assert.deepEqual(validation.choices([first, other]).slice(1), [['aaa', 'AWG · aaa'], ['bbb', 'AWG · bbb']]);
+	});
 	test('LuCI modal validation reads unsaved widget values, including fields on other tabs', () => {
 		const config = { global: { enabled: '0' }, profile: { ...vless, uuid: 'invalid-saved-uuid' } };
 		const widgets = {};
@@ -83,10 +90,19 @@ export function luciChecks(test) {
 			section() { const section = new Section(); this.sections.push(section); return section; }
 			render() { return this; }
 		}
-		const uci = { get: (name, section) => config[section], sections: () => [] };
+		const uci = { get: (name, section) => config[section], sections: () => [],
+			set: (name, section, key, value) => { config[section][key] = value; } };
 		const form = { Map, NamedSection: Section, GridSection: Section, Value: Option, Flag: Option, ListValue: Option };
 		const view = new Function('view', 'form', 'uci', 'validation', '_', 'rpc', read('packages/luci-app-taran/htdocs/luci-static/resources/view/taran/settings.js'))({ extend: identity }, form, uci, validation, identity, { declare: () => () => { throw Error('Unexpected RPC'); } });
 		const map = view.render(), section = map.sections[1];
+		assert.equal(map.tabbed, true);
+		const target = map.sections[2].children.find(item => item.option === '_target');
+		config.rule = { enabled: '1', kind: 'geosite', category: 'original', action: 'proxy', node: 'direct' };
+		assert.equal(target.load('rule'), 'profile:direct');
+		target.write('rule', 'block');
+		assert.equal(config.rule.node, 'direct', 'changing to block retains the last node');
+		target.write('rule', 'profile:other');
+		assert.deepEqual(config.rule, { enabled: '1', kind: 'geosite', category: 'original', action: 'proxy', node: 'other' });
 		const uuid = section.children.find(item => item.option === 'uuid');
 		assert.equal(uuid.validate('profile', vless.uuid), true, 'edited valid UUID overrides stale UCI');
 		assert.notEqual(uuid.validate('profile', 'invalid-typed-uuid'), true);
@@ -118,6 +134,44 @@ export function luciChecks(test) {
 		const rule = { enabled: '1', kind: 'geosite', category: 'youtube\ntelegram', action: 'direct' };
 		assert.deepEqual(validation.rule(rule, []), {});
 		assert.ok(validation.rule({ ...rule, category: ', ; \n' }, []).category);
+	});
+	test('legacy rules open with explicit prefixes and keep single-type storage', () => {
+		const old = { kind: 'geosite', category: ['YouTube', 'geosite:GitHub', 'youtube'] };
+		const lists = validation.ruleLists(old);
+		assert.deepEqual(lists, { domain_list: 'geosite:youtube\ngeosite:github', ip_list: '' });
+		assert.deepEqual(validation.ruleStorage(lists.domain_list, ''), { kind: 'geosite', category: 'youtube github' });
+		assert.deepEqual(validation.ruleStorage('', 'geoip:RU geoip:us geoip:ru'), { kind: 'geoip', category: 'ru us' });
+		assert.equal(validation.ruleLists({ category: 'openai' }).domain_list, 'geosite:openai');
+		assert.equal(validation.ruleLists({ kind: 'geoip', category: 'ru' }).ip_list, 'geoip:ru');
+	});
+	test('mixed editor accepts domain selectors, networks, comments and separate category namespaces', () => {
+		const domains = '# note\r\nGeoSite:OpenAI, domain:Example.Org; Full:api.example.org\ncdn keyword:CDN';
+		const ips = 'geoip:US 192.0.2.1 192.0.2.0/24 2001:db8::/32 ::1 ::/0';
+		assert.deepEqual(validation.entries(domains, false).values,
+			['geosite:openai', 'domain:example.org', 'full:api.example.org', 'keyword:cdn']);
+		const saved = validation.ruleStorage(domains, ips);
+		assert.equal(saved.kind, 'mixed');
+		assert.deepEqual(validation.ruleLists(saved), { domain_list: domains, ip_list: ips });
+		assert.deepEqual(validation.rule({ ...saved, enabled: '1', action: 'block' }, []), {});
+		assert.deepEqual(validation.rule({ ...saved, enabled: '1', domain_list: '' }, []), {});
+		assert.ok(validation.rule({ ...saved, enabled: '1', action: 'proxy', node: 'gone' }, []).node);
+		assert.ok(validation.rule({ ...saved, enabled: '1', domain_list: '# empty', ip_list: '' }, []).domain_list);
+		assert.deepEqual(validation.rule({ kind: 'mixed', enabled: '0', domain_list: '../draft' }, []), {});
+		assert.equal(validation.ruleStorage('# keep\ngeosite:youtube', '').kind, 'mixed');
+	});
+	test('bulk editor checks entry positions and bounds without echoing input', () => {
+		for (const token of ['.example', 'bad-.com', 'a..b', 'domain:', 'https://example.org', 'geoip:ru', 'geosite:../bad', '192.0.2.1', 'a'.repeat(64)]) {
+			const error = validation.entries('# note\ndomain:valid.example, ' + token, false).error;
+			assert.match(error, /Строка 2, элемент 2/);
+			assert.equal(error, validation.entries('# note\nvalid.example invalid!secret', false).error);
+		}
+		for (const token of ['1.2.3', '1.2.3.04', '1.2.3.256', '1.2.3.4/33', ':::/64', '1::2::3', '::/129', '::a:b:c:d:e:f:a:b', 'geosite:us'])
+			assert.ok(validation.entries(token, true).error, token);
+		const domains = Array.from({ length: 1024 }, (_, i) => 'geosite:test-' + i).join('\n');
+		assert.equal(validation.entries(domains, false).sets, 1024);
+		assert.ok(validation.entries(domains + '\nnew', false).error);
+		assert.ok(validation.entries('#' + 'я'.repeat(50000), false).error);
+		assert.ok(validation.rule({ enabled: '1', kind: 'mixed', domain_list: domains, ip_list: 'geoip:us' }, []).ip_list);
 	});
 	test('LuCI handles 1024 categories, deduplicates before counting and rejects oversized lists', () => {
 		const list = Array.from({ length: 1024 }, (_, i) => 'test-' + i);

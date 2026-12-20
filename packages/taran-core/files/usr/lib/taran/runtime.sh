@@ -18,8 +18,48 @@ taran_runtime_error() {
 	logger -t taran "Taran: $1. See taran status and /var/run/taran/check.log (root only)."
 	return 1
 }
+# With ip4table=main, netifd adds host rules for the PPPoE /32 and a
+# loopback rule at 90000 + ifindex. Never allow a priority by itself.
+taran_pppoe_rule() {
+	[ "$1" = -4 ] || return 1
+	local wan_addresses
+	wan_addresses="$(ip -4 -o addr show up scope global)" || return 1
+	printf '%s\n' "$wan_addresses" | awk -v rule="$2" -v lan="$3" '
+		BEGIN {
+			gsub(/[[:space:]]+/, " ", rule)
+			sub(/ $/, "", rule)
+		}
+		$1 ~ /^[0-9]+:$/ && $2 ~ /^pppoe-/ && $2 != lan && $3 == "inet" &&
+		(($5 == "peer" && $6 ~ /\/32$/) || $4 ~ /\/32$/) {
+			addr = $4
+			sub(/\/32$/, "", addr)
+			if (addr !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) next
+			if (rule == ("10000: from " addr " lookup main") ||
+			    rule == ("20000: from all to " addr " lookup main") ||
+			    rule == (90000 + $1 ": from all iif lo lookup main")) ok = 1
+		}
+		END { exit !ok }
+	'
+}
+
+taran_check_rules() {
+	local family="$1" lan="$2" snapshot line
+	snapshot="$(ip "$family" rule show)" || return 1
+	[ -n "$snapshot" ] || return 1
+	while IFS= read -r line; do
+		case "$line" in
+			0:*|32766:*|32767:*|'') ;;
+			12060:*) [ -f "$TARAN_RUN/owned" ] && printf '%s' "$line" | grep -Fq "iif $lan lookup 20260" || return 1 ;;
+			10000:*|20000:*|9[0-9][0-9][0-9][0-9]:*) taran_pppoe_rule "$family" "$line" "$lan" || return 1 ;;
+			*) taran_awg_owned_rule "$line" || return 1 ;;
+		esac
+	done <<EOF
+$snapshot
+EOF
+}
+
 taran_preflight() {
-	local lan field value family line
+	local lan field value family
 	taran_backend_supported || { taran_runtime_error unsupported_sing_box; return 1; }
 	[ -c /dev/net/tun ] || { taran_runtime_error tun_missing; return 1; }
 	for value in nft ip ubus; do command -v "$value" >/dev/null 2>&1 || { taran_runtime_error missing_network_tool; return 1; }; done
@@ -38,17 +78,7 @@ taran_preflight() {
 	fi
 	# Any other policy routing may precede our LAN rule or bypass its guard.
 	for family in -4 -6; do
-		if ! (
-		while IFS= read -r line; do
-			case "$line" in
-				0:*|32766:*|32767:*|'') ;;
-				12060:*) [ -f "$TARAN_RUN/owned" ] && printf '%s' "$line" | grep -Fq "iif $lan lookup 20260" || exit 1 ;;
-				*) taran_awg_owned_rule "$line" || exit 1 ;;
-			esac
-		done <<EOF
-$(ip "$family" rule show)
-EOF
-		); then taran_runtime_error conflicting_policy_routing; return 1; fi
+		taran_check_rules "$family" "$lan" || { taran_runtime_error conflicting_policy_routing; return 1; }
 	done
 	# Existing reserved TUN/table resources are allowed only after our first start.
 	if [ -d /sys/class/net/taran0 ] && [ ! -f "$TARAN_RUN/owned" ]; then
