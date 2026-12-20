@@ -219,6 +219,12 @@ class InstallerFixture(unittest.TestCase):
 
     def write_db(self): (self.root / 'pkgdb').write_text(json.dumps(self.db))
 
+    def mark_current(self):
+        for key in ('core', 'luci'):
+            package = self.manifest['packages'][key]
+            self.db[package['name']] = package['version']
+        self.write_db()
+
     def make_packages(self, bad_metadata=False, extra_dep=False):
         for key, package in self.manifest['packages'].items():
             deps = {'core': ', '.join(DEPS[:-1]), 'luci': 'libc, luci-base, taran-core (>= ' + self.manifest['packages']['core']['version'] + ')',
@@ -255,6 +261,68 @@ class InstallerFixture(unittest.TestCase):
         self.assertEqual([config['global'][key] for key in ('enabled', 'autostart', 'failure_policy')], ['0', '0', 'direct'])
 
 class Install(InstallerFixture):
+    def offline_fixture(self):
+        # Only the simulated IPK sizes and hashes change. First verify the
+        # shipping script's pin against the actual channel, then pin the fixture.
+        original = MANIFEST.read_bytes()
+        fixture = (self.root/'manifest.json').read_bytes()
+        bundle = self.root/'packages'
+        (bundle/'install.json').write_bytes(fixture)
+        script = self.script.read_text()
+        pin = hashlib.sha256(original).hexdigest()
+        size = f'copy_local install.json manifest.json {len(original)}'
+        self.assertIn('OFFLINE_SHA256=' + pin, script)
+        self.assertIn(size, script)
+        self.script.write_text(script.replace(pin, hashlib.sha256(fixture).hexdigest())
+                               .replace(size, f'copy_local install.json manifest.json {len(fixture)}'))
+        return bundle
+
+    def test_offline_preserves_ordered_mixed_rules_and_uses_no_github(self):
+        self.original.update({
+            'vpn': {'.type':'node', 'protocol':'amneziawg', 'awg_config':'PRIVATE_EXAMPLE'},
+            'mixed': {'.type':'rule', 'kind':'mixed', 'domain_list':'domain:example.org geosite:youtube',
+                      'ip_list':'geoip:us 192.0.2.0/24', 'action':'proxy', 'node':'vpn'},
+            'last': {'.type':'rule', 'kind':'geosite', 'category':'test', 'action':'block'}})
+        (self.root/'etc/config/taran').write_text(json.dumps(self.original))
+        bundle = self.offline_fixture()
+        self.run_install(options=['--offline', str(bundle)])
+        self.assert_preserved_disabled()
+        result = json.loads((self.root/'etc/config/taran').read_text())
+        self.assertEqual(list(result), list(self.original))
+        for section in self.original:
+            if section != 'global': self.assertEqual(result[section], self.original[section])
+        self.assertNotIn('fetch ', self.events())
+        self.assertIn('preflight', self.events())
+
+    def test_offline_rejects_tampering_or_wrong_bundle_before_stop(self):
+        bundle = self.offline_fixture()
+        args = ['--offline', str(bundle)]
+        self.run_install(options=args + ['--token-file', 'unused'], expected=1)
+        self.assert_untouched()
+        for key in ('core', 'awg_r6s', 'manifest'):
+            with self.subTest(key=key):
+                path = bundle/('install.json' if key=='manifest' else self.manifest['packages'][key]['file'])
+                data = path.read_bytes()
+                if key == 'awg_r6s': path.unlink()
+                else: path.write_bytes(bytes([data[0]^1])+data[1:])
+                self.run_install(options=args, expected=1)
+                self.assert_untouched()
+                path.write_bytes(data)
+        self.assertNotIn('fetch ', self.events())
+        self.assertNotIn('preflight', self.events())
+
+    def test_rejects_stale_online_channel(self):
+        self.manifest['version'] = '0.5.3'
+        (self.root/'manifest.json').write_text(json.dumps(self.manifest))
+        self.assertIn('Channel predates', self.run_install(expected=1).stderr)
+        self.assert_untouched()
+
+    def test_r6s_rejects_cross_device_awg_even_if_opkg_accepts_both(self):
+        self.manifest['packages']['awg_r6s'] = self.manifest['packages']['awg_mt6000']
+        (self.root/'manifest.json').write_text(json.dumps(self.manifest))
+        self.assertIn('device mapping', self.run_install(expected=1).stderr)
+        self.assert_untouched()
+
     def test_upgrade_preserves_profiles_and_downloads_before_stopping(self):
         self.run_install(); self.assert_preserved_disabled()
         events = self.events(); self.assertLess(events.rindex('fetch '), events.index('taran stop'))
@@ -282,12 +350,12 @@ class Install(InstallerFixture):
         self.assertEqual(list((self.root / 'root').iterdir()), [])
 
     def test_current_installation_is_noop_even_when_running(self):
-        self.db.update({'taran-core': '0.5.3-r1', 'luci-app-taran': '0.5.3-r1'}); self.write_db()
+        self.mark_current()
         self.assertIn('UP TO DATE', self.run_install().stdout); self.assert_untouched()
         self.assertNotIn('/releases/assets/', self.events())
 
     def test_explicit_reinstall_updates_same_version(self):
-        self.db.update({'taran-core': '0.5.3-r1', 'luci-app-taran': '0.5.3-r1'}); self.write_db()
+        self.mark_current()
         self.run_install(options=['--reinstall']); self.assert_preserved_disabled(); self.assertIn('install ', self.events())
 
     def test_hardware_firmware_cpu_arch_space_and_runtime_fail_closed(self):
@@ -300,7 +368,7 @@ class Install(InstallerFixture):
         self.run_install(expected=1); self.assert_untouched()
 
     def test_newer_package_cannot_be_downgraded(self):
-        self.db['taran-core'] = '0.6.0-r1'; self.write_db(); self.run_install(expected=1); self.assert_untouched()
+        self.db['taran-core'] = '99.0.0-r1'; self.write_db(); self.run_install(expected=1); self.assert_untouched()
 
     def test_preparing_and_pending_edits_are_preserved(self):
         self.run_install(mode='pending', expected=1); self.assert_untouched()
@@ -315,8 +383,8 @@ class Install(InstallerFixture):
         self.make_packages(bad_metadata=True); self.run_install(expected=1); self.assert_untouched()
         self.make_packages(extra_dep=True); self.run_install(expected=1); self.assert_untouched()
         self.make_packages()
-        for field, value, error in [('version', '0.5.3-r1\n../../invalid', 'Invalid package version'),
-                                    ('release', 'v0.5.3\n../../invalid', 'Invalid release tag'),
+        for field, value, error in [('version', '0.6.0-r1\n../../invalid', 'Invalid package version'),
+                                    ('release', 'v0.6.0\n../../invalid', 'Invalid release tag'),
                                     ('sha256', 'a' * 64 + '\ninvalid', 'Invalid package hash')]:
             original = self.manifest['packages']['core'][field]
             self.manifest['packages']['core'][field] = value
@@ -348,11 +416,11 @@ class Install(InstallerFixture):
         self.run_install(expected=1, options=['--token-file', str(token)]); self.assert_untouched()
 
     def test_manifest_channel_can_advance_without_changing_installer(self):
-        self.manifest['version'] = '0.5.4'
+        self.manifest['version'] = '0.6.1'
         for key in ('core', 'luci'):
-            package = self.manifest['packages'][key]; package.update(version='0.5.4-r1', release='v0.5.4')
-            package['file'] = package['name'] + '_0.5.4-r1_all.ipk'
-        self.make_packages(); self.run_install(); self.assertIn('taran-core_0.5.4-r1_all.ipk', self.events())
+            package = self.manifest['packages'][key]; package.update(version='0.6.1-r1', release='v0.6.1')
+            package['file'] = package['name'] + '_0.6.1-r1_all.ipk'
+        self.make_packages(); self.run_install(); self.assertIn('taran-core_0.6.1-r1_all.ipk', self.events())
 
     def test_hangup_during_opkg_does_not_interrupt_install(self):
         self.env['TARAN_FIXTURE_MODE'] = 'hold'
@@ -437,8 +505,7 @@ probe_profile() {
     def start(self, mode='', current=True):
         self.env['TARAN_FIXTURE_MODE'] = mode
         if current:
-            self.db.update({'taran-core': '0.5.3-r1', 'luci-app-taran': '0.5.3-r1'})
-            self.write_db()
+            self.mark_current()
         output = self.command('install','--guarded','--timeout','180')
         self.state = Path((self.root/'root/.taran-github-current').read_text().strip())
         self.assertIn('GUARDED', output)
@@ -483,7 +550,7 @@ probe_profile() {
             self.wait(lambda: not self.lock.exists())
 
     def test_preconditions_and_dry_run_never_switch(self):
-        self.assertIn('0.5.4', self.command('--version'))
+        self.assertIn('0.6.0', self.command('--version'))
         self.assertIn('--guarded', self.command('--help'))
         self.command('check','--guarded')
         self.assertIn('preflight', self.events())

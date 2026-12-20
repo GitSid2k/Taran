@@ -1,11 +1,13 @@
 #!/bin/sh
-# Taran 0.5.4 GitHub installer. Only --guarded requests a VPN handover.
+# Taran 0.6.0 installer. Only --guarded requests a VPN handover.
 set +x
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 LC_ALL=C
 export PATH LC_ALL
 umask 077
 API=https://api.github.com/repos/GitSid2k/Taran
+OFFLINE=''
+OFFLINE_SHA256=b78a77e0431b9f12bbff6fcde7d993b8942154e0a48cbbdefa212ea7c07896a9
 LOCK=/var/lock/taran-github-install
 CURRENT=/root/.taran-github-current
 HOOK=/etc/init.d/taran-update-recovery
@@ -16,18 +18,21 @@ MODE="${1:-check}"
 say() { printf '%s\n' "$*"; }
 fail() { say "ERROR: $*" >&2; exit 1; }
 usage() {
-	say "Usage: sh $0 check|install [--token-file FILE] [--reinstall] [--guarded [--timeout 180..1800]]"
+	say "Usage: sh $0 check|install [--token-file FILE | --offline DIR] [--reinstall] [--guarded [--timeout 180..1800]]"
 	say "       sh $0 status|confirm|rollback"
 }
 case "$MODE" in
-	--version) say 'Taran GitHub installer 0.5.4'; exit 0 ;;
+	--version) say 'Taran GitHub installer 0.6.0'; exit 0 ;;
 	--help|-h) usage; exit 0 ;;
 	status|confirm|rollback|__watchdog|__worker|__boot) [ "$#" = 0 ] || { usage; exit 2; } ;;
 	__probe) [ "$#" = 2 ] || exit 2 ;;
 	check|install)
 		while [ "$#" -gt 0 ]; do
 			case "$1" in
-				--token-file) [ "$#" -ge 2 ] || { usage; exit 2; }; TOKEN_FILE="$2"; shift 2 ;;
+				--token-file) [ "$#" -ge 2 ] && [ -n "$2" ] || { usage; exit 2; }; TOKEN_FILE="$2"; shift 2 ;;
+				--offline)
+					[ "$#" -ge 2 ] && [ -n "$2" ] && [ -z "$OFFLINE" ] || { usage; exit 2; }
+					OFFLINE="$2"; shift 2 ;;
 				--reinstall) FORCE=1; shift ;;
 				--guarded) GUARDED=1; shift ;;
 				--timeout) [ "$#" -ge 2 ] || { usage; exit 2; }
@@ -38,6 +43,7 @@ case "$MODE" in
 				*) usage; exit 2 ;;
 			esac
 		done
+		[ -z "$OFFLINE" ] || [ -z "$TOKEN_FILE" ] || fail 'Do not use a token with --offline.'
 		[ "$TIMEOUT_SET" = 0 ] || [ "$GUARDED" = 1 ] || fail 'Use --timeout with --guarded.'
 		;;
 	*) usage; exit 2 ;;
@@ -169,9 +175,8 @@ check_dependencies() {
 	IFS="$oldifs"
 	set +f
 }
-download_package() {
+fetch_asset() {
 	local id="$1" index=0 asset='' candidate size digest release
-	metadata "$id"
 	say "Downloading $FILE from $TAG..."
 	release="$WORK/release-$TAG.json"
 	if [ ! -s "$release" ]; then
@@ -194,6 +199,20 @@ download_package() {
 	done
 	case "$asset" in ''|*[!0-9]*) fail "Release asset not found: $FILE" ;; esac
 	fetch application/octet-stream "$API/releases/assets/$asset" "$WORK/$FILE" "$SIZE" || fail "Download failed for $FILE (HTTP $HTTP)."
+}
+copy_local() {
+	local src="$OFFLINE/$1" dest="$WORK/$2" size="$3"
+	[ -f "$src" ] && [ ! -L "$src" ] && [ "$(wc -c < "$src" | tr -d ' ')" = "$size" ] ||
+		fail "Missing or invalid local file: $1"
+	cp "$src" "$dest" || fail "Cannot stage local file: $1"
+}
+download_package() {
+	metadata "$1"
+	if [ -n "$OFFLINE" ]; then
+		copy_local "$FILE" "$FILE" "$SIZE"
+	else
+		fetch_asset "$1"
+	fi
 	[ "$(wc -c < "$WORK/$FILE" | tr -d ' ')" = "$SIZE" ] || fail 'Downloaded size mismatch.'
 	[ "$(sha256sum "$WORK/$FILE" | awk '{print $1}')" = "$HASH" ] || fail 'Downloaded SHA256 mismatch. Nothing installed.'
 	tar -xzOf "$WORK/$FILE" ./control.tar.gz > "$WORK/control.tar.gz" || fail 'Invalid IPK container.'
@@ -775,7 +794,10 @@ case "$MODE" in
 	check|install) ;;
 	*) trap - EXIT; guard_command "$@"; exit $? ;;
 esac
-for tool in opkg ubus uci jsonfilter curl sha256sum tar stat df awk sed grep mktemp; do
+if [ -z "$OFFLINE" ] || [ "$GUARDED" = 1 ]; then
+	command -v curl >/dev/null 2>&1 || fail 'curl required for GitHub or guarded probes.'
+fi
+for tool in opkg ubus uci jsonfilter sha256sum tar stat df awk sed grep mktemp; do
 	command -v "$tool" >/dev/null 2>&1 || fail "Required command missing: $tool. Nothing installed."
 done
 board_json="$(ubus call system board)" || fail 'Cannot identify the router.'
@@ -814,16 +836,24 @@ say 'TUN available. Firmware and kernel packages will not be changed.'
 mkdir "$LOCK" 2>/dev/null || fail 'Another GitHub installation is active; inspect its lock before retrying.'
 LOCKED=1; printf '%s\n' "$$" > "$LOCK/pid"
 WORK="$(mktemp -d /tmp/taran-github.XXXXXX)" || fail 'Cannot create download directory.'
-: > "$WORK/auth.conf"
-[ -z "$TOKEN_FILE" ] || auth
-manifest_url="$API/contents/tools/releases/install.json?ref=main"
-if ! fetch application/vnd.github.raw+json "$manifest_url" "$WORK/manifest.json" 65536; then
-	case "$HTTP:$TOKEN_FILE" in 401:|404:) auth ;; *) fail "Cannot read installation manifest (HTTP $HTTP). Check network, clock and GitHub access." ;; esac
-	fetch application/vnd.github.raw+json "$manifest_url" "$WORK/manifest.json" 65536 || fail "GitHub access failed (HTTP $HTTP). Token needs Contents: read for GitSid2k/Taran."
+if [ -n "$OFFLINE" ]; then
+	OFFLINE="$(CDPATH='' cd -P -- "$OFFLINE" 2>/dev/null && pwd -P)" || fail 'Cannot open local package directory.'
+	copy_local install.json manifest.json 1670
+	[ "$(sha256sum "$WORK/manifest.json" | awk '{print $1}')" = "$OFFLINE_SHA256" ] ||
+		fail 'Local manifest SHA256 mismatch.'
+else
+	: > "$WORK/auth.conf"
+	[ -z "$TOKEN_FILE" ] || auth
+	manifest_url="$API/contents/tools/releases/install.json?ref=main"
+	if ! fetch application/vnd.github.raw+json "$manifest_url" "$WORK/manifest.json" 65536; then
+		case "$HTTP:$TOKEN_FILE" in 401:|404:) auth ;; *) fail "Cannot read installation manifest (HTTP $HTTP). Check network, clock and GitHub access." ;; esac
+		fetch application/vnd.github.raw+json "$manifest_url" "$WORK/manifest.json" 65536 || fail "GitHub access failed (HTTP $HTTP). Token needs Contents: read for GitSid2k/Taran."
+	fi
 fi
 [ "$(jget '@.schema')" = 1 ] && [ "$(jget '@.repository')" = GitSid2k/Taran ] || fail 'Unsupported installation manifest; download a current installer.'
 CHANNEL_VERSION="$(jget '@.version')"
 valid_version "$CHANNEL_VERSION-r1" || fail 'Invalid channel version in manifest.'
+opkg compare-versions "$CHANNEL_VERSION-r1" '>=' '0.6.0-r1' || fail 'Channel predates Taran 0.6.0. Wait for publication or use the matching offline bundle.'
 for id in core luci; do
 	case "$(pkg "$id" version)" in "$CHANNEL_VERSION"-r*) ;; *) fail 'Channel and package versions do not match.' ;; esac
 done
@@ -831,11 +861,18 @@ done
 	[ "$(jget "@.targets.$TARGET.firmware_series")" = 24.10 ] || fail 'Manifest does not support this device/firmware.'
 AWG="$(jget "@.targets.$TARGET.awg")"
 case "$TARGET:$AWG" in r6s:awg_r6s|mt6000:awg_mt6000) ;; *) fail 'Unsupported AWG package mapping.' ;; esac
+if [ -n "$OFFLINE" ]; then
+	[ -f "$OFFLINE/$(pkg "$AWG" file)" ] || fail 'Wrong or incomplete offline bundle for this board.'
+fi
 SELECTED="core $AWG luci"
 [ "$runtime" = 0 ] || SELECTED="$SELECTED runtime"
 CHANGED=''
 for id in $SELECTED; do
 	metadata "$id"
+	case "$id:$ARCH" in
+		core:all|luci:all|awg_r6s:aarch64_generic|awg_mt6000:aarch64_cortex-a53|runtime:aarch64_cortex-a53) ;;
+		*) fail 'Package architecture does not match the device mapping.' ;;
+	esac
 	current="$(version "$NAME")"
 	[ -z "$current" ] || ! opkg compare-versions "$current" '>' "$VERSION" || fail "Refusing to downgrade $NAME from $current to $VERSION."
 	say "$NAME: ${current:-not installed} -> $VERSION ($ARCH)"

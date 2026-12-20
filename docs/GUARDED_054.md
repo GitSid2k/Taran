@@ -1,9 +1,10 @@
-# Taran 0.5.4 — пробный переход с Passwall2
+# Taran 0.6.0 — пробный переход с Passwall2
 
-**Версия 0.5.4 относится к универсальному установщику.** В канале пакетов
-остаются core и LuCI 0.5.3-r1, AWG 0.5.1-r1.
-[Предварительный выпуск v0.5.4-installer.1](https://github.com/GitSid2k/Taran/releases/tag/v0.5.4-installer.1)
-прошёл проверку на Linux-стенде. На физических роутерах этот режим ещё не испытывался.
+Режим появился в установщике 0.5.4. Инструкции ниже рассчитаны на публикацию
+выпуска 0.6.0 и обновление канала в main. Для проверки из распакованного ZIP
+можно использовать `sh ./taran-install.sh check --guarded --offline .`.
+Даже с локальными IPK для пробного перехода нужны curl и интернет.
+На физических роутерах переход этим выпуском пока не испытывался.
 
 В режиме `install --guarded` установщик временно останавливает Passwall2,
 проверяет соединения и запускает Taran. Чтобы оставить Taran включённым,
@@ -60,10 +61,10 @@
   printf 'header = "Authorization: Bearer %s"\n' "$token" |
     curl -q -fsS --proto '=https' --max-time 120 --max-filesize 65536 -K - \
       -H 'Accept: application/vnd.github.raw+json' \
-      'https://api.github.com/repos/GitSid2k/Taran/contents/tools/router/taran-install.sh?ref=v0.5.4-installer.1' \
+      'https://api.github.com/repos/GitSid2k/Taran/contents/tools/router/taran-install.sh?ref=v0.6.0' \
       -o "$d/installer" || exit 1
   unset token
-  printf '%s  %s\n' 'c7ef3ae4f2d845166845ba7c31709c551919f3f4b0de1309243b212316ea7240' "$d/installer" | sha256sum -c - || exit 1
+  printf '%s  %s\n' '85a882a406972345e47b160a65d552dfb829d5cd0a8a1f34d7e5d2a401a43a36' "$d/installer" | sha256sum -c - || exit 1
   [ ! -L /root/taran-install.sh ] && [ ! -d /root/taran-install.sh ] || exit 1
   mv "$d/installer" /root/taran-install.sh || exit 1
   sh /root/taran-install.sh --version && sh /root/taran-install.sh check --guarded --token-file "$d/token"
@@ -71,7 +72,7 @@
 ```
 
 Другой способ — скачать `taran-install.sh` и `taran-install.sh.sha256`
-из выпуска 0.5.4 и передать оба файла в `/root` по SFTP.
+из выпуска 0.6.0 и передать оба файла в `/root` по SFTP.
 В этом случае выполните только следующий блок для проверки.
 
 ```sh
