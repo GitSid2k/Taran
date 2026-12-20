@@ -16,11 +16,44 @@ Taran — расширение LuCI для маршрутизации трафи
 | NanoPi R6S | FriendlyWrt / OpenWrt 24.10.x, `rockchip/armv8` | `aarch64_generic` |
 | GL.iNet GL-MT6000 | OpenWrt 24.10.x, `mediatek/filogic` | `aarch64_cortex-a53` |
 
-Нужны `opkg`, TUN, `curl` и `ca-bundle`. OpenWrt 25.12 с APK не поддерживается.
-Если не хватает `curl` или сертификатов, выполните `opkg update && opkg install curl ca-bundle`.
+Нужны `opkg` и рабочий TUN. OpenWrt 25.12 с APK не поддерживается.
+
+### Установка с нуля одной командой
+
+**Если Taran ещё не установлен**, вставьте весь блок в Termius и нажмите Enter.
+Он сразу установит Taran. Если Taran уже есть или вы хотите сначала проверить
+совместимость, перейдите к [шагу 1](#1-скачать-установщик-и-проверить-совместимость).
+
+```sh
+(
+  set -e
+  cd /root
+  command -v curl >/dev/null || {
+    opkg update
+    opkg install curl ca-bundle
+  }
+  f=$(mktemp ./taran.XXXXXX)
+  trap 'rm -f "$f"' EXIT
+  curl -q -fsSL --proto '=https' --max-time 120 \
+    https://github.com/GitSid2k/Taran/releases/download/v0.6.0/taran-install.sh -o "$f"
+  echo "85a882a406972345e47b160a65d552dfb829d5cd0a8a1f34d7e5d2a401a43a36  $f" | sha256sum -c -
+  mv -f "$f" /root/taran-install.sh
+  sh /root/taran-install.sh install </dev/null
+)
+```
+
+Если `curl` отсутствует, блок установит его вместе с `ca-bundle`. Перед запуском
+проверяется SHA-256 установщика. Затем он определяет модель и архитектуру,
+проверяет зависимости, контрольные суммы IPK и совместимость пакетов через `opkg --noaction`.
+
+После сообщения **`INSTALLED`** войдите в LuCI заново и откройте **Службы → Taran → Настройки**.
+Taran и автозапуск выключены. Добавьте профиль, выберите его и включите Taran,
+когда будете готовы переключить трафик. Если работает Passwall2, сначала прочтите
+[инструкцию по переходу](docs/GUARDED_054.md).
 
 ### 1. Скачать установщик и проверить совместимость
 
+Для этого шага нужны `curl` и `ca-bundle`. Если их нет, выполните `opkg update && opkg install curl ca-bundle`.
 Скопируйте блок целиком. Он проверит SHA-256 скрипта перед запуском и сохранит его в `/root`.
 Команда `check` проверяет устройство и пакеты без установки Taran и переключения VPN.
 
