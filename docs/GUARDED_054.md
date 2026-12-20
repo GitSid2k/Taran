@@ -1,7 +1,6 @@
 # Taran 0.6.0 — пробный переход с Passwall2
 
-Режим появился в установщике 0.5.4. Инструкции ниже рассчитаны на публикацию
-выпуска 0.6.0 и обновление канала в main. Для проверки из распакованного ZIP
+Режим появился в установщике 0.5.4. Ниже приведены команды для 0.6.0. Для проверки из распакованного ZIP
 можно использовать `sh ./taran-install.sh check --guarded --offline .`.
 Даже с локальными IPK для пробного перехода нужны curl и интернет.
 На физических роутерах переход этим выпуском пока не испытывался.
@@ -37,54 +36,19 @@
 
 ## Проверка без установки
 
-В Termius подключитесь как root по локальному адресу роутера. Для загрузки
-напрямую из приватного репозитория нужен токен GitHub с правом чтения
-содержимого GitSid2k/Taran. Вставьте блок целиком, затем введите токен
-в скрытом приглашении. Этот блок только загружает установщик и запускает
-предварительную проверку. Временный файл токена удаляется при выходе.
+Подключитесь по SSH в Termius как `root` из локальной сети.
+Токен GitHub не требуется. Если установщика ещё нет, выполните **только шаг 1**
+[инструкции в README](../README.md#установка-и-обновление-через-termius).
+Даже при `UP TO DATE` отдельно проверьте условия для пробного перехода.
 
 ```sh
-(
-  set +x
-  umask 077
-  d=$(mktemp -d /tmp/taran054.XXXXXX) || exit 1
-  tty_mode=$(stty -g </dev/tty) || { rmdir "$d"; exit 1; }
-  trap 'stty "$tty_mode" </dev/tty; rm -f "$d/token" "$d/installer"; rmdir "$d"' EXIT
-  trap 'exit 1' HUP INT TERM
-  printf 'GitHub token (hidden): ' >/dev/tty
-  stty -echo </dev/tty || exit 1
-  IFS= read -r token </dev/tty || exit 1
-  stty "$tty_mode" </dev/tty || exit 1
-  printf '\n' >/dev/tty
-  case "$token" in ''|*[!a-zA-Z0-9_]*) exit 1 ;; esac
-  printf '%s\n' "$token" > "$d/token" || exit 1
-  printf 'header = "Authorization: Bearer %s"\n' "$token" |
-    curl -q -fsS --proto '=https' --max-time 120 --max-filesize 65536 -K - \
-      -H 'Accept: application/vnd.github.raw+json' \
-      'https://api.github.com/repos/GitSid2k/Taran/contents/tools/router/taran-install.sh?ref=v0.6.0' \
-      -o "$d/installer" || exit 1
-  unset token
-  printf '%s  %s\n' '85a882a406972345e47b160a65d552dfb829d5cd0a8a1f34d7e5d2a401a43a36' "$d/installer" | sha256sum -c - || exit 1
-  [ ! -L /root/taran-install.sh ] && [ ! -d /root/taran-install.sh ] || exit 1
-  mv "$d/installer" /root/taran-install.sh || exit 1
-  sh /root/taran-install.sh --version && sh /root/taran-install.sh check --guarded --token-file "$d/token"
-)
+sh /root/taran-install.sh check --guarded
 ```
 
-Другой способ — скачать `taran-install.sh` и `taran-install.sh.sha256`
-из выпуска 0.6.0 и передать оба файла в `/root` по SFTP.
-В этом случае выполните только следующий блок для проверки.
-
-```sh
-cd /root && sha256sum -c taran-install.sh.sha256 &&
-  sh ./taran-install.sh --version && sh ./taran-install.sh check --guarded
-```
-
-Команда `check` сверяет устройство, зависимости, версии и при необходимости
-скачивает и проверяет пакеты, включая `opkg --noaction`. Она не переключает
-службы и не проверяет доступность VPN-серверов. Для приватного репозитория
-введите токен GitHub с доступом к чтению содержимого GitSid2k/Taran только
-в скрытом приглашении. Не вставляйте токен в командную строку.
+Проверка не переключает службы и не проверяет доступность VPN-серверов.
+Если появляется запрос токена, нажмите **Ctrl+C** и
+[проверьте доступ к GitHub](INSTALL_GITHUB.md#если-проверка-не-прошла).
+Продолжайте только после `CHECK PASSED`.
 
 ## Пробное переключение и подтверждение
 
@@ -114,7 +78,7 @@ sh /root/taran-install.sh install --guarded --timeout 1800
    любого из этих сайтов тоже вызовет возврат. Профили из повторяющихся
    правил проверяются один раз за проход.
 4. Состояние последнего пробного перехода доступно локально, в том числе
-   после повторного входа в SSH. Для этого GitHub и токен уже не нужны.
+   после повторного входа в SSH. Для этого доступ к GitHub не нужен.
 
 ```sh
 sh /root/taran-install.sh status
