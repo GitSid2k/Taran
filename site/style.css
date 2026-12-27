@@ -136,8 +136,8 @@ code { font: .92em/1.5 var(--mono); color: #dcecff; overflow-wrap: anywhere }
 .commands button[aria-selected=true] { color: var(--mint); border-color: currentColor }
 .panel { padding-top: 22px }
 .panel:not([role]) h3 { display: block; margin-bottom: 14px }
-aside { margin-top: 20px; display: flex; align-items: flex-start; gap: 12px; color: #ffdbaf; background: #271f1b; border-left: 2px solid #f9b566; font-size: 15px; padding: 14px 18px }
-aside .icon { margin-top: 3px }
+aside { margin-top: 20px; display: flex; align-items: flex-start; gap: 12px; color: #ffdbaf; background: #271f1b; border-radius: 9px; font-size: 15px; padding: 14px 18px }
+aside .icon { margin-top: 3px; color: #f9b566 }
 .terminal { background: #030913; border: 1px solid #29384c; border-radius: 13px; margin-block: 20px; overflow: hidden }
 .terminal > div { display: flex; align-items: center; color: #b9c6d8; background: #101d2c; border-bottom: 1px solid #21324a; padding: 5px 18px; min-height: 54px; gap: 10px; font: 14px/1.25 var(--mono) }
 .terminal .icon { width: 18px; height: 18px }
