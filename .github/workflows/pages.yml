@@ -1,0 +1,51 @@
+name: Taran Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - site/**
+      - docs/branding/*.png
+      - docs/screenshots/*.png
+      - README.md
+      - README.en.md
+      - tools/releases/install.json
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check site/site.js && node site/build.mjs
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: build/pages
+
+  deploy:
+    needs: build
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish Taran
+        id: deployment
+        uses: actions/deploy-pages@v4
