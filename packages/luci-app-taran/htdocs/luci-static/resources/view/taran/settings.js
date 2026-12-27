@@ -322,13 +322,13 @@ return view.extend({
 		s.tab('network', _('Сеть'));
 		var o = s.taboption('connection', form.Flag, 'enabled', _('Включить Taran'));
 		o.default = '0'; o.rmempty = false;
-		o.description = _('После установки Taran выключен. При включении трафик выбранного LAN обрабатывается Taran; перед запуском отключите Passwall2 и другие VPN.');
+		o.description = _('При первой установке Taran выключен. Перед подключением отключите Passwall2 и другие VPN. При обновлении через установщик 0.6.1 включённый Taran подключается снова.');
 		o = s.taboption('connection', form.DummyValue, '_runtime', _('Состояние подключения'));
 		o.renderWidget = function() { return control.renderStatus(); };
 		o.write = function() {}; o.remove = function() {};
 		o = s.taboption('connection', form.Flag, 'autostart', _('Подключаться после перезагрузки'));
 		o.default = '0'; o.rmempty = false;
-		o.description = _('По умолчанию выключено. Подключение при загрузке возможно, только если включены и Taran, и эта отметка. Установка обновления отключает обе настройки.');
+		o.description = _('Чтобы подключаться после перезагрузки роутера, включите и Taran, и эту настройку. Для возобновления подключения сразу после обновления автозапуск не требуется.');
 		o = s.taboption('connection', form.ListValue, 'routing_mode', _('Режим маршрутизации'));
 		o.value('global', _('Весь LAN через профиль')); o.value('rules', _('По правилам'));
 		o.default = 'global'; o.rmempty = false;
@@ -345,7 +345,7 @@ return view.extend({
 		o = s.taboption('connection', form.ListValue, 'failure_policy', _('Если процесс VPN остановится'));
 		o.value('direct', _('Вернуть прямой доступ'));
 		o.value('block', _('Блокировать Интернет')); o.default = 'direct'; o.rmempty = false;
-		o.description = _('Блокировка включается только по вашему выбору и после проверки конфигурации. Блокировка действует для LAN. Доступность сервера автоматически не проверяется. Выключение Taran снимает его правила в обоих режимах.');
+		o.description = _('Блокировка защищает LAN при остановке процесса VPN. Доступность сервера автоматически не проверяется. На время обновления или при выключении Taran блокировка снимается, возможен прямой выход через провайдера.');
 		o = s.taboption('network', form.Value, 'lan_device', _('Устройство LAN'));
 		o.default = 'br-lan'; o.rmempty = false;
 		o.validate = function(section, value) { return validation.device(value); };

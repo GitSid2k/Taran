@@ -1,0 +1,30 @@
+{
+  "openwrt_version": "25.12.7",
+  "target": "rockchip/armv8",
+  "package_format": "apk",
+  "package_arch": "aarch64_generic",
+  "include_sing_box": true,
+  "sdk_file": "openwrt-sdk-25.12.7-rockchip-armv8_gcc-14.3.0_musl.Linux-x86_64.tar.zst",
+  "sdk_url": "https://downloads.openwrt.org/releases/25.12.7/targets/rockchip/armv8/openwrt-sdk-25.12.7-rockchip-armv8_gcc-14.3.0_musl.Linux-x86_64.tar.zst",
+  "sdk_sha256": "01c88a082e5507887663607cb732f4392219375717ed31358ea67eb2e5f59f9c",
+  "feeds": [
+    {
+      "name": "base",
+      "url": "https://github.com/openwrt/openwrt.git",
+      "ref": "9b2171e9c4934faed2e074f9075c26686b55b505",
+      "kind": "commit"
+    },
+    {
+      "name": "packages",
+      "url": "https://github.com/openwrt/packages.git",
+      "ref": "68f46d5b72031fee03fb43cce1ec09899c4e7dc2",
+      "kind": "commit"
+    },
+    {
+      "name": "luci",
+      "url": "https://github.com/openwrt/luci.git",
+      "ref": "4574ce50db23612dffab7edd4ea2c3ac4bdc72c6",
+      "kind": "commit"
+    }
+  ]
+}

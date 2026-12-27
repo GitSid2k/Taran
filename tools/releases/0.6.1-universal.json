@@ -1,0 +1,177 @@
+{
+  "schema": 2,
+  "version": "0.6.1",
+  "repository": "GitSid2k/Taran",
+  "targets": {
+    "r6s": {
+      "board": "friendlyelec,nanopi-r6s",
+      "target": "rockchip/armv8",
+      "firmware_series": "24.10",
+      "tested_release": "24.10.2",
+      "awg": "awg_r6s"
+    },
+    "mt6000": {
+      "board": "glinet,gl-mt6000",
+      "target": "mediatek/filogic",
+      "firmware_series": "24.10",
+      "tested_release": "24.10.4",
+      "awg": "awg_mt6000"
+    }
+  },
+  "packages": {
+    "core": {
+      "name": "taran-core",
+      "version": "0.6.1-r1",
+      "arch": "all",
+      "release": "v0.6.1",
+      "file": "taran-core_0.6.1-r1_all.ipk",
+      "size": 18039,
+      "sha256": "f029b0cc22862a3eb8dbca84b0a0d92fc730dbfd5ca0a345265e95c605f07ee8"
+    },
+    "luci": {
+      "name": "luci-app-taran",
+      "version": "0.6.1-r1",
+      "arch": "all",
+      "release": "v0.6.1",
+      "file": "luci-app-taran_0.6.1-r1_all.ipk",
+      "size": 22417,
+      "sha256": "dcab340c79d586f4eb22d5bbb6ae61a2ce4ca7d783b6a9f78a5b6a95a78c6cb9"
+    },
+    "awg_r6s": {
+      "name": "taran-awg",
+      "version": "0.5.1-r1",
+      "arch": "aarch64_generic",
+      "release": "v0.6.1",
+      "file": "taran-awg_0.5.1-r1_aarch64_generic.ipk",
+      "size": 1687125,
+      "sha256": "098d1042b18361fb6ae0d49c61b7495fb23cb501013b152924bdd53ee7ec2331"
+    },
+    "awg_mt6000": {
+      "name": "taran-awg",
+      "version": "0.5.1-r1",
+      "arch": "aarch64_cortex-a53",
+      "release": "v0.6.1",
+      "file": "taran-awg_0.5.1-r1_aarch64_cortex-a53.ipk",
+      "size": 1687156,
+      "sha256": "2481890b880cc37bee1e45fd9a3df9290544fd5644a76adf32acff5d69b4ca42"
+    },
+    "runtime": {
+      "name": "taran-sing-box",
+      "version": "1.14.1-r1",
+      "arch": "aarch64_cortex-a53",
+      "release": "v0.6.1",
+      "file": "taran-sing-box_1.14.1-r1_aarch64_cortex-a53.ipk",
+      "size": 29626988,
+      "sha256": "24bd2e135bdf6a92188ae96ab826954879ca616fc1d6f2c8331fba87b06c0d14"
+    },
+    "runtime_r6s": {
+      "name": "taran-sing-box",
+      "version": "1.14.1-r1",
+      "arch": "aarch64_generic",
+      "release": "v0.6.1",
+      "file": "taran-sing-box_1.14.1-r1_aarch64_generic.ipk",
+      "size": 29627114,
+      "sha256": "37a1a81c84f26be8e261f3f46bdec2ccaa65a99f0d888ff9f22ddaa8dbcd38a1"
+    }
+  },
+  "apk": {
+    "r6s": {
+      "targets": {
+        "r6s": {
+          "board": "friendlyarm,nanopi-r6s",
+          "target": "rockchip/armv8",
+          "firmware_series": "25.12",
+          "sdk_release": "25.12.7",
+          "awg": "awg_r6s"
+        }
+      },
+      "packages": {
+        "luci": {
+          "name": "luci-app-taran",
+          "version": "0.6.1-r1",
+          "file": "luci-app-taran-0.6.1-r1.apk",
+          "arch": "noarch",
+          "sha256": "efa6e66fa3c8f655e232aefd26b17d30b4c381701dbd15cefcd6a297b5c53546",
+          "size": 22304,
+          "release": "v0.6.1"
+        },
+        "awg_r6s": {
+          "name": "taran-awg",
+          "version": "0.5.1-r1",
+          "file": "taran-awg-0.5.1-r1.apk",
+          "arch": "aarch64_generic",
+          "sha256": "9648bd6ad4e405dc4a4a6f260eb6078c8f30fa898a27ec3cf120f851faddaa94",
+          "size": 1679983,
+          "release": "v0.6.1"
+        },
+        "core": {
+          "name": "taran-core",
+          "version": "0.6.1-r1",
+          "file": "taran-core-0.6.1-r1.apk",
+          "arch": "noarch",
+          "sha256": "1627c8158b51ad438def3397e206371ad83cd96e29bffe2e72fa965a848f3cb9",
+          "size": 18244,
+          "release": "v0.6.1"
+        },
+        "runtime": {
+          "name": "taran-sing-box",
+          "version": "1.14.1-r1",
+          "file": "taran-sing-box-1.14.1-r1.apk",
+          "arch": "aarch64_generic",
+          "sha256": "bf558102ebcf20dabbc6450519079d423f41b344f4456ee5b44f077866f2c9e6",
+          "size": 29505023,
+          "release": "v0.6.1"
+        }
+      }
+    },
+    "mt6000": {
+      "targets": {
+        "mt6000": {
+          "board": "glinet,gl-mt6000",
+          "target": "mediatek/filogic",
+          "firmware_series": "25.12",
+          "sdk_release": "25.12.7",
+          "awg": "awg_mt6000"
+        }
+      },
+      "packages": {
+        "luci": {
+          "name": "luci-app-taran",
+          "version": "0.6.1-r1",
+          "file": "luci-app-taran-0.6.1-r1.apk",
+          "arch": "noarch",
+          "sha256": "efa6e66fa3c8f655e232aefd26b17d30b4c381701dbd15cefcd6a297b5c53546",
+          "size": 22304,
+          "release": "v0.6.1"
+        },
+        "awg_mt6000": {
+          "name": "taran-awg",
+          "version": "0.5.1-r1",
+          "file": "taran-awg-0.5.1-r1.apk",
+          "arch": "aarch64_cortex-a53",
+          "sha256": "0aa8e282639a0897adeaaf213dd7cd731878bec5b04d9a49fb72033cafdde349",
+          "size": 1679977,
+          "release": "v0.6.1"
+        },
+        "core": {
+          "name": "taran-core",
+          "version": "0.6.1-r1",
+          "file": "taran-core-0.6.1-r1.apk",
+          "arch": "noarch",
+          "sha256": "1627c8158b51ad438def3397e206371ad83cd96e29bffe2e72fa965a848f3cb9",
+          "size": 18244,
+          "release": "v0.6.1"
+        },
+        "runtime": {
+          "name": "taran-sing-box",
+          "version": "1.14.1-r1",
+          "file": "taran-sing-box-1.14.1-r1.apk",
+          "arch": "aarch64_cortex-a53",
+          "sha256": "b10591cd0d7628e4eef19e70a3bc65317471b8a1fd0ac04fed8bcff4d5fe6329",
+          "size": 29504976,
+          "release": "v0.6.1"
+        }
+      }
+    }
+  }
+}

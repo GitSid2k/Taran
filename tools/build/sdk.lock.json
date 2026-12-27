@@ -1,6 +1,9 @@
 {
   "openwrt_version": "24.10.2",
   "target": "rockchip/armv8",
+  "package_format": "ipk",
+  "package_arch": "aarch64_generic",
+  "include_sing_box": true,
   "sdk_file": "openwrt-sdk-24.10.2-rockchip-armv8_gcc-13.3.0_musl.Linux-x86_64.tar.zst",
   "sdk_url": "https://downloads.openwrt.org/releases/24.10.2/targets/rockchip/armv8/openwrt-sdk-24.10.2-rockchip-armv8_gcc-13.3.0_musl.Linux-x86_64.tar.zst",
   "sdk_sha256": "a5a14d5791989ad552520141e95c11fa54561f567ada9cdc091ec927a5b39f03",

@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=taran-core
-PKG_VERSION:=0.6.0
+PKG_VERSION:=0.6.1
 PKG_RELEASE:=1
 
 include $(INCLUDE_DIR)/package.mk
@@ -27,11 +27,25 @@ endef
 define Build/Compile
 endef
 
+ifeq ($(CONFIG_USE_APK),y)
+# APK calls default_postinst (including init.d start) before postinst-pkg.
+# Refuse a fresh raw APK install over an enabled orphan configuration.
+# The bundled installer backs up and disables it before the transaction.
+define Package/taran-core/preinst
+#!/bin/sh
+[ -z "$$IPKG_INSTROOT" ] || exit 0
+[ "$$PKG_UPGRADE" != 1 ] || exit 0
+[ ! -e /etc/config/taran ] || [ "$$(uci -q get taran.global.enabled)" = 0 ] || exit 1
+endef
+endif
+
 define Package/taran-core/postinst
 #!/bin/sh
 [ -z "$$IPKG_INSTROOT" ] || exit 0
-# Conffiles may preserve enabled=1 from an old installation. Never reconnect
-# or activate a kill switch merely because a package was installed/upgraded.
+# On upgrade default_postinst calls init.d/taran start (not boot). Let it
+# honour enabled, independently of the user's boot and failure settings.
+[ "$$PKG_UPGRADE" != 1 ] || exit 0
+# A fresh install must stay off even with a leftover conffile.
 if [ "$$(uci -q get taran.global)" = taran ]; then
 	uci set taran.global.enabled=0 || exit 1
 	uci set taran.global.autostart=0 || exit 1
@@ -46,6 +60,9 @@ endef
 define Package/taran-core/prerm
 #!/bin/sh
 [ -z "$$IPKG_INSTROOT" ] || exit 0
+# default_prerm stops procd and service_stopped tears down the tunnel.
+# A user-requested "taran stop" would also commit enabled=0 before upgrade.
+[ "$$PKG_UPGRADE" != 1 ] || exit 0
 /usr/sbin/taran stop >/dev/null 2>&1 || {
 	ubus call service delete '{"name":"taran"}' >/dev/null 2>&1 || :
 	/usr/sbin/taran teardown || exit 1

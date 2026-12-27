@@ -19,7 +19,7 @@ import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
 SOURCE = PROJECT / 'tools/router/taran-install.sh'
-MANIFEST = PROJECT / 'tools/releases/install.json'
+MANIFEST = PROJECT / 'tools/releases/0.6.1.json'
 DEPS = ['libc', 'uci', 'jshn', 'rpcd', 'firewall4', 'ip-full', 'ca-bundle', 'uclient-fetch', 'luci-base']
 TOKEN = 'github_pat_TEST_ONLY_NOT_A_CREDENTIAL'
 
@@ -87,10 +87,17 @@ elif name=='curl':
         output.write_text('{}'); print('404',end=''); sys.exit(22)
     manifest=json.loads((root/'manifest.json').read_text())
     entries=list(manifest['packages'].values())
-    if '/contents/tools/releases/install.json?ref=main' in url: data=(root/'manifest.json').read_bytes()
+    prefix=''
+    if 'apk' in manifest:
+        board='mt6000' if (root/'gl').exists() else 'r6s'
+        prefix=board+'-'
+        entries=list(manifest['apk'][board]['packages'].values())
+    if '/contents/tools/releases/install.json?ref=main' in url:
+        if mode!='legacy' and not prefix: manifest['schema']=2
+        data=json.dumps(manifest).encode()
     elif '/releases/tags/' in url:
         tag=url.rsplit('/',1)[-1]
-        assets=[dict(name=p['file'],id=i+1,size=p['size'],digest='sha256:'+p['sha256']) for i,p in enumerate(entries) if p['release']==tag]
+        assets=[dict(name=prefix+p['file'],id=i+1,size=p['size'],digest='sha256:'+p['sha256']) for i,p in enumerate(entries) if p['release']==tag]
         data=json.dumps({'tag_name':tag,'draft':False,'assets':assets}).encode()
     elif '/releases/assets/' in url:
         p=entries[int(url.rsplit('/',1)[-1])-1]; data=(root/'packages'/p['file']).read_bytes()
@@ -108,9 +115,18 @@ elif name=='opkg':
     elif args[0]=='compare-versions':
         left=tuple(map(int,re.findall(r'\d+',args[1]))); right=tuple(map(int,re.findall(r'\d+',args[3])))
         sys.exit(0 if (left>right if args[2]=='>' else left>=right) else 1)
+    elif args==['update']: event('dep update')
     elif args[:2]==['--noaction','install']:
+        if mode=='dep-upgrade': print('Upgrading kernel on root')
         event('preflight'); sys.exit(1 if mode=='preflight' else 0)
+    elif args[0]=='install' and args[1] in ('ip-full','kmod-tun'):
+        event('deps '+' '.join(args[1:]))
+        for dep in args[1:]:
+            db[dep]='1.0-r1'
+            if dep=='kmod-tun': (root/'dev/net/tun').touch()
+        (root/'pkgdb').write_text(json.dumps(db))
     elif args[0]=='install':
+        assert load('taran').get('global',{}).get('enabled','0')=='0'
         event('install '+','.join(pathlib.Path(a).name for a in args[1:] if not a.startswith('--')))
         (root/'install-started').touch()
         if mode=='hold':
@@ -151,8 +167,18 @@ elif name=='taran':
         if mode=='core-stop-error' and (root/'handover').exists(): sys.exit(1)
         data=load('taran'); data['global']['enabled']='0'; save('taran',data); event('taran stop')
     elif args==['status']:
-        enabled=load('taran')['global']['enabled']=='1'
-        print(json.dumps({'enabled_requested':enabled,'runtime_ready':enabled and not (root/'lost').exists()}))
+        cfg=load('taran')['global']; enabled=cfg['enabled']=='1'
+        ready=enabled and not (root/'lost').exists()
+        if mode=='wait' and not (root/'waited').exists():
+            (root/'waited').touch(); ready=False
+        event('status '+str(ready))
+        print(json.dumps({'enabled_requested':enabled,'runtime_ready':ready,
+          'failure_policy':cfg.get('failure_policy','direct'),
+          'lan_guard_installed':ready and mode!='no-guard' and cfg.get('failure_policy')=='block'}))
+    elif args==['apply']:
+        event('taran apply')
+        assert load('taran')['global']['enabled']=='1'
+        if mode=='apply-error': sys.exit(1)
     elif args==['validate']:
         event('validate')
         if mode=='validation-error': sys.exit(1)
@@ -210,6 +236,7 @@ class InstallerFixture(unittest.TestCase):
         text = text.replace('PATH=/usr/sbin:/usr/bin:/sbin:/bin', 'PATH=' + str(self.root / 'bin') + ':/usr/bin:/bin')
         text = text.replace('require_free /root ', 'require_free ' + str(self.root / 'root') + ' ')
         text = text.replace('require_free /tmp ', 'require_free ' + str(self.root / 'tmp') + ' ')
+        text = text.replace('/proc/[0-9]*/cmdline', str(self.root)+'/pw-proc/[0-9]*/cmdline')
         self.script = self.root / 'installer.sh'; self.script.write_text(text)
         self.env = {**os.environ, 'TARAN_FIXTURE_ROOT': str(self.root), 'TARAN_FIXTURE_MODE': ''}
         self.shell = [shutil.which('busybox'), 'ash'] if os.environ.get('TARAN_TEST_BUSYBOX') else ['/bin/sh']
@@ -228,7 +255,7 @@ class InstallerFixture(unittest.TestCase):
     def make_packages(self, bad_metadata=False, extra_dep=False):
         for key, package in self.manifest['packages'].items():
             deps = {'core': ', '.join(DEPS[:-1]), 'luci': 'libc, luci-base, taran-core (>= ' + self.manifest['packages']['core']['version'] + ')',
-                    'runtime': 'libc, ca-bundle'}.get(key, 'libc, taran-core')
+                    'runtime': 'libc, ca-bundle', 'runtime_r6s': 'libc, ca-bundle'}.get(key, 'libc, taran-core')
             if extra_dep and key == 'core': deps += ', kmod-unsafe'
             arch = 'wrong' if bad_metadata and key == 'core' else package['arch']
             control = f"Package: {package['name']}\nVersion: {package['version']}\nArchitecture: {arch}\nDepends: {deps}\n".encode()
@@ -261,9 +288,15 @@ class InstallerFixture(unittest.TestCase):
         self.assertEqual([config['global'][key] for key in ('enabled', 'autostart', 'failure_policy')], ['0', '0', 'direct'])
 
 class Install(InstallerFixture):
+    def assert_restored(self):
+        self.assertEqual((self.root/'etc/config/taran').read_text(), json.dumps(self.original))
+        self.assertEqual(self.events().count('taran apply'), int(self.original['global']['enabled']))
+        self.assertNotIn('taran start', self.events())
+        self.assertNotIn('passwall2 ', self.events())
+
     def offline_fixture(self):
-        # Only the simulated IPK sizes and hashes change. First verify the
-        # shipping script's pin against the actual channel, then pin the fixture.
+        # Verify the script against its versioned offline manifest before
+        # replacing the IPK sizes and hashes with the test fixture.
         original = MANIFEST.read_bytes()
         fixture = (self.root/'manifest.json').read_bytes()
         bundle = self.root/'packages'
@@ -286,7 +319,7 @@ class Install(InstallerFixture):
         (self.root/'etc/config/taran').write_text(json.dumps(self.original))
         bundle = self.offline_fixture()
         self.run_install(options=['--offline', str(bundle)])
-        self.assert_preserved_disabled()
+        self.assert_restored()
         result = json.loads((self.root/'etc/config/taran').read_text())
         self.assertEqual(list(result), list(self.original))
         for section in self.original:
@@ -312,7 +345,7 @@ class Install(InstallerFixture):
         self.assertNotIn('preflight', self.events())
 
     def test_rejects_stale_online_channel(self):
-        self.manifest['version'] = '0.5.3'
+        self.manifest['version'] = '0.6.0'
         (self.root/'manifest.json').write_text(json.dumps(self.manifest))
         self.assertIn('Channel predates', self.run_install(expected=1).stderr)
         self.assert_untouched()
@@ -324,13 +357,108 @@ class Install(InstallerFixture):
         self.assert_untouched()
 
     def test_upgrade_preserves_profiles_and_downloads_before_stopping(self):
-        self.run_install(); self.assert_preserved_disabled()
+        self.run_install(); self.assert_restored()
         events = self.events(); self.assertLess(events.rindex('fetch '), events.index('taran stop'))
         self.assertLess(events.index('preflight'), events.index('taran stop'))
         state = next((self.root / 'root').glob('taran-github.*'))
         self.assertEqual(json.loads((state / 'taran.uci').read_text()), self.original)
         self.assertEqual((state / 'taran.uci').stat().st_mode & 0o777, 0o600)
-        self.assertEqual((state / 'result').read_text().strip(), 'installed-disabled')
+        self.assertEqual((state / 'result').read_text().strip(), 'installed-running')
+        self.assertLess(events.index('install '), events.index('taran apply'))
+        self.assertEqual(events.count('taran stop'), 1)
+        self.assertNotIn('uci set taran.global.failure_policy', events)
+
+    def test_enabled_without_boot_resumes_and_waits_for_worker(self):
+        # Stock OpenWrt 24.10 BusyBox builds can omit timeout. Expose only
+        # the tools needed by the normal install and status polling path.
+        for tool in ('awk','cat','chmod','cp','grep','gzip','mkdir','mktemp','mv','rm','rmdir',
+                     'sed','sha256sum','sleep','tar','tr','wc'):
+            (self.root/'bin'/tool).symlink_to(shutil.which(tool))
+        self.script.write_text(self.script.read_text().replace(':/usr/bin:/bin\n', '\n'))
+        self.original['global'].update(autostart='0', failure_policy='direct')
+        (self.root/'etc/config/taran').write_text(json.dumps(self.original))
+        result = self.run_install(mode='wait')
+        self.assert_restored()
+        self.assertIn('status False\nstatus True', self.events())
+        self.assertIn('resumed', result.stdout)
+
+    def test_disabled_with_autostart_and_block_stays_disabled(self):
+        (self.root/'gl').touch()
+        self.original['global']['enabled']='0'
+        (self.root/'etc/config/taran').write_text(json.dumps(self.original))
+        result = self.run_install()
+        self.assert_restored()
+        self.assertIn('remains disabled', result.stdout)
+
+    def test_orphan_config_does_not_autoconnect(self):
+        del self.db['taran-core']; self.write_db()
+        self.run_install()
+        self.assert_preserved_disabled()
+        self.assertNotIn('taran apply', self.events())
+        self.assertNotIn('taran start', self.events())
+
+    def test_incomplete_config_or_running_passwall_refuses_before_stop(self):
+        marker = self.root/'pw-proc/101/cmdline'
+        marker.parent.mkdir(parents=True)
+        marker.write_bytes((str(self.root)+'/tmp/etc/passwall2/bin/xray\0-c\0/acl_default.json\0').encode())
+        self.assertIn('Passwall2 is running', self.run_install(expected=1).stderr)
+        self.assert_untouched()
+        marker.unlink()
+        self.original['global']['enabled']='invalid'
+        (self.root/'etc/config/taran').write_text(json.dumps(self.original))
+        self.run_install(expected=1)
+        self.assert_untouched()
+        (self.root/'etc/config/taran').unlink()
+        self.run_install(expected=1)
+        self.assertNotIn('taran stop', self.events())
+        self.assertNotIn('install ', self.events())
+
+    def test_unconfirmed_restart_keeps_config_and_does_not_remove_guard(self):
+        self.script.write_text(self.script.read_text().replace('"$attempt" -lt 75', '"$attempt" -lt 1'))
+        for mode in ('apply-error', 'no-guard', 'wait'):
+            with self.subTest(mode=mode):
+                self.write_db()
+                (self.root/'events').unlink(missing_ok=True)
+                result = self.run_install(mode=mode, expected=1)
+                self.assert_restored()
+                self.assertNotIn('INSTALLED:', result.stdout)
+                self.assertIn('Cannot confirm', result.stderr)
+                self.assertEqual(self.events().count('taran stop'), 1)
+                self.assertNotIn('taran stop', self.events().split('taran apply')[1])
+                for path in (self.root/'root').glob('taran-github.*/result'):
+                    self.assertEqual(path.read_text().strip(), 'restart-failed')
+
+    def test_r6s_auto_deps_and_missing_runtime(self):
+        (self.root/'bin/sing-box').unlink()
+        (self.root/'dev/net/tun').unlink()
+        (self.root/'etc/config/taran').unlink()
+        self.db = {name: '1.0-r1' for name in DEPS if name != 'ip-full'}
+        self.db['kernel'] = '6.1.118~build-r1'
+        self.write_db()
+        self.run_install(options=['--with-deps'])
+        self.assertIn('deps ip-full kmod-tun', self.events())
+        self.assertIn('taran-sing-box_1.14.1-r1_aarch64_generic.ipk', self.events())
+        self.assertNotIn('taran apply', self.events())
+
+    def test_auto_deps_refuse_check_wrong_kernel_pending_or_replacements(self):
+        del self.db['ip-full']
+        self.db['kernel'] = '6.6.93-r1'
+        self.write_db()
+        opts = ['--with-deps']
+        self.run_install(action='check', options=opts, expected=1)
+        self.run_install(mode='pending', options=opts, expected=1)
+        tun = self.root/'dev/net/tun'
+        tun.unlink()
+        self.run_install(options=opts, expected=1)
+        self.assertNotIn('dep update', self.events())
+        tun.touch()
+        self.run_install(mode='dep-upgrade', options=opts, expected=1)
+        self.assertNotIn('deps ip-full', self.events())
+        self.assert_untouched()
+
+    def test_online_rejects_legacy_channel(self):
+        self.run_install(mode='legacy', expected=1)
+        self.assert_untouched()
 
     def test_clean_mt6000_installs_matching_awg_and_missing_runtime(self):
         (self.root / 'gl').touch(); (self.root / 'bin/sing-box').unlink(); (self.root / 'etc/config/taran').unlink()
@@ -339,6 +467,10 @@ class Install(InstallerFixture):
         self.assertIn('taran-awg_0.5.1-r1_aarch64_cortex-a53.ipk', self.events())
         self.assertIn('taran-sing-box_1.14.1-r1_aarch64_cortex-a53.ipk', self.events())
         self.assertNotIn('taran stop', self.events())
+        self.assertNotIn('taran apply', self.events())
+        self.assertNotIn('taran start', self.events())
+        self.assertEqual(json.loads((self.root/'etc/config/taran').read_text())['global'],
+                         {'.type':'taran','enabled':'0','autostart':'0','failure_policy':'direct'})
 
     def test_r6s_selects_generic_awg(self):
         del self.db['taran-awg']; self.write_db(); self.run_install()
@@ -356,7 +488,7 @@ class Install(InstallerFixture):
 
     def test_explicit_reinstall_updates_same_version(self):
         self.mark_current()
-        self.run_install(options=['--reinstall']); self.assert_preserved_disabled(); self.assertIn('install ', self.events())
+        self.run_install(options=['--reinstall']); self.assert_restored(); self.assertIn('install ', self.events())
 
     def test_hardware_firmware_cpu_arch_space_and_runtime_fail_closed(self):
         for mode in ('board', 'firmware', 'target', 'cpu', 'arch', 'space', 'runtime'):
@@ -383,8 +515,9 @@ class Install(InstallerFixture):
         self.make_packages(bad_metadata=True); self.run_install(expected=1); self.assert_untouched()
         self.make_packages(extra_dep=True); self.run_install(expected=1); self.assert_untouched()
         self.make_packages()
-        for field, value, error in [('version', '0.6.0-r1\n../../invalid', 'Invalid package version'),
-                                    ('release', 'v0.6.0\n../../invalid', 'Invalid release tag'),
+        version = self.manifest['version']
+        for field, value, error in [('version', f'{version}-r1\n../../invalid', 'Invalid package version'),
+                                    ('release', f'v{version}\n../../invalid', 'Invalid release tag'),
                                     ('sha256', 'a' * 64 + '\ninvalid', 'Invalid package hash')]:
             original = self.manifest['packages']['core'][field]
             self.manifest['packages']['core'][field] = value
@@ -396,17 +529,24 @@ class Install(InstallerFixture):
                 self.assertNotIn('/Taran/releases/', self.events()[len(before):])
             self.manifest['packages']['core'][field] = original
 
-    def test_failed_install_restores_profiles_disabled(self):
-        self.run_install(mode='install-failure', expected=1); self.assert_preserved_disabled()
+    def assert_incomplete_upgrade(self):
+        expected = {**self.original, 'global': dict(self.original['global'], enabled='0')}
+        self.assertEqual(json.loads((self.root/'etc/config/taran').read_text()), expected)
+        self.assertNotIn('taran apply', self.events())
+        self.assertNotIn('taran start', self.events())
         state = next((self.root / 'root').glob('taran-github.*'))
+        self.assertEqual(json.loads((state/'taran.uci').read_text()), self.original)
         self.assertEqual((state / 'result').read_text().strip(), 'failed')
 
+    def test_failed_install_restores_profiles_disabled(self):
+        self.run_install(mode='install-failure', expected=1); self.assert_incomplete_upgrade()
+
     def test_postinstall_version_failure_restores_profiles(self):
-        self.run_install(mode='post-version', expected=1); self.assert_preserved_disabled()
+        self.run_install(mode='post-version', expected=1); self.assert_incomplete_upgrade()
 
     def test_private_repository_token_uses_config_not_argv_and_is_cleaned(self):
         (self.root / 'private').touch(); token = self.root / 'token'; token.write_text(TOKEN); token.chmod(0o600)
-        self.run_install(options=['--token-file', str(token)]); self.assert_preserved_disabled()
+        self.run_install(options=['--token-file', str(token)]); self.assert_restored()
         for path in (self.root / 'root').rglob('*'):
             if path.is_file(): self.assertNotIn(TOKEN, path.read_text())
 
@@ -416,11 +556,11 @@ class Install(InstallerFixture):
         self.run_install(expected=1, options=['--token-file', str(token)]); self.assert_untouched()
 
     def test_manifest_channel_can_advance_without_changing_installer(self):
-        self.manifest['version'] = '0.6.1'
+        self.manifest['version'] = '0.6.2'
         for key in ('core', 'luci'):
-            package = self.manifest['packages'][key]; package.update(version='0.6.1-r1', release='v0.6.1')
-            package['file'] = package['name'] + '_0.6.1-r1_all.ipk'
-        self.make_packages(); self.run_install(); self.assertIn('taran-core_0.6.1-r1_all.ipk', self.events())
+            package = self.manifest['packages'][key]; package.update(version='0.6.2-r1', release='v0.6.2')
+            package['file'] = package['name'] + '_0.6.2-r1_all.ipk'
+        self.make_packages(); self.run_install(); self.assertIn('taran-core_0.6.2-r1_all.ipk', self.events())
 
     def test_hangup_during_opkg_does_not_interrupt_install(self):
         self.env['TARAN_FIXTURE_MODE'] = 'hold'
@@ -433,7 +573,7 @@ class Install(InstallerFixture):
             self.assertTrue((self.root / 'install-started').exists())
             process.send_signal(signal.SIGHUP); (self.root / 'release').touch()
             stdout, stderr = process.communicate(timeout=20)
-            self.assertEqual(process.returncode, 0, (stdout, stderr)); self.assert_preserved_disabled()
+            self.assertEqual(process.returncode, 0, (stdout, stderr)); self.assert_restored()
         finally:
             (self.root / 'release').touch()
             if process.poll() is None: process.terminate(); process.wait(timeout=20)
@@ -474,7 +614,7 @@ EOF
 }
 config_foreach() { "$1" rule; "$1" again; "$1" ignored; }
 """)
-        source = self.script.read_text().replace('/proc/[0-9]*/cmdline', str(self.root)+'/pw-proc/[0-9]*/cmdline')
+        source = self.script.read_text()
         source = source.replace('$(uptime_seconds) + 45', '$(uptime_seconds) + ${TARAN_FIXTURE_INTERVAL:-45}')
         # Boot IDs, clocks, process groups and locks remain real Linux primitives.
         if os.environ.get('TARAN_TEST_BUSYBOX'):
@@ -550,7 +690,7 @@ probe_profile() {
             self.wait(lambda: not self.lock.exists())
 
     def test_preconditions_and_dry_run_never_switch(self):
-        self.assertIn('0.6.0', self.command('--version'))
+        self.assertIn('0.6.1', self.command('--version'))
         self.assertIn('--guarded', self.command('--help'))
         self.command('check','--guarded')
         self.assertIn('preflight', self.events())
@@ -566,6 +706,12 @@ probe_profile() {
         self.assertFalse(self.hook.exists())
 
     def test_reject_empty_or_disabled_profiles(self):
+        installed = self.db.pop('taran-core')
+        self.write_db()
+        self.command('install','--guarded',expected=1)
+        self.assert_untouched()
+        self.db['taran-core'] = installed
+        self.write_db()
         self.original['global'].update(routing_mode='rules', default_action='direct')
         self.config.write_text(json.dumps(self.original))
         self.command('install','--guarded',expected=1)

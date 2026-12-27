@@ -1,5 +1,5 @@
 #!/bin/sh
-# Taran 0.6.0 installer. Only --guarded requests a VPN handover.
+# Taran 0.6.1 installer. Only --guarded requests a VPN handover.
 set +x
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 LC_ALL=C
@@ -7,11 +7,18 @@ export PATH LC_ALL
 umask 077
 API=https://api.github.com/repos/GitSid2k/Taran
 OFFLINE=''
-OFFLINE_SHA256=b78a77e0431b9f12bbff6fcde7d993b8942154e0a48cbbdefa212ea7c07896a9
+# bundle-apk.py pins each board's audited APK manifest in its offline ZIP.
+APK_SHA256=''
+APK_SIZE=0
+FORMAT=ipk
+OFFLINE_SHA256=259748702113ad129f598c54180b200075b143f7ed8c6864a36e92a3a4473967
+PREFIX=@
+WITH_DEPS=0
 LOCK=/var/lock/taran-github-install
 CURRENT=/root/.taran-github-current
 HOOK=/etc/init.d/taran-update-recovery
 GUARDED=0; LIMIT=1800; TIMEOUT_SET=0
+UPGRADE=0; RESUME=0; POLICY=direct
 WORK=''; STATE=''; TOKEN_FILE=''; TTY_MODE=''; LOCKED=0; MUTATING=0; FORCE=0
 MODE="${1:-check}"
 [ "$#" -eq 0 ] || shift
@@ -19,10 +26,11 @@ say() { printf '%s\n' "$*"; }
 fail() { say "ERROR: $*" >&2; exit 1; }
 usage() {
 	say "Usage: sh $0 check|install [--token-file FILE | --offline DIR] [--reinstall] [--guarded [--timeout 180..1800]]"
+	say "       sh $0 install --with-deps  (online only, add missing curl, ip-full or matching kmod-tun)"
 	say "       sh $0 status|confirm|rollback"
 }
 case "$MODE" in
-	--version) say 'Taran GitHub installer 0.6.0'; exit 0 ;;
+	--version) say 'Taran GitHub installer 0.6.1'; exit 0 ;;
 	--help|-h) usage; exit 0 ;;
 	status|confirm|rollback|__watchdog|__worker|__boot) [ "$#" = 0 ] || { usage; exit 2; } ;;
 	__probe) [ "$#" = 2 ] || exit 2 ;;
@@ -34,6 +42,7 @@ case "$MODE" in
 					[ "$#" -ge 2 ] && [ -n "$2" ] && [ -z "$OFFLINE" ] || { usage; exit 2; }
 					OFFLINE="$2"; shift 2 ;;
 				--reinstall) FORCE=1; shift ;;
+				--with-deps) WITH_DEPS=1; shift ;;
 				--guarded) GUARDED=1; shift ;;
 				--timeout) [ "$#" -ge 2 ] || { usage; exit 2; }
 					LIMIT="$2"; shift 2
@@ -44,20 +53,53 @@ case "$MODE" in
 			esac
 		done
 		[ -z "$OFFLINE" ] || [ -z "$TOKEN_FILE" ] || fail 'Do not use a token with --offline.'
+		[ "$WITH_DEPS" = 0 ] || [ "$MODE:$GUARDED:$OFFLINE" = install:0: ] || fail '--with-deps requires ordinary online install.'
+		[ -z "$APK_SHA256" ] || [ -n "$OFFLINE" ] || fail 'Use the APK bundle with --offline.'
 		[ "$TIMEOUT_SET" = 0 ] || [ "$GUARDED" = 1 ] || fail 'Use --timeout with --guarded.'
 		;;
 	*) usage; exit 2 ;;
 esac
 
-installed() { opkg status "$1" 2>/dev/null | grep -q '^Status: install .* installed$'; }
-version() { opkg status "$1" 2>/dev/null | awk '/^Version: / {print $2; exit}'; }
+installed() {
+	if [ "$FORMAT" = apk ]; then
+		apk --no-network --repositories-file /dev/null info -e "$1" >/dev/null 2>&1
+	else
+		opkg status "$1" 2>/dev/null | grep -q '^Status: install .* installed$'
+	fi
+}
+version() {
+	if [ "$FORMAT" = apk ]; then
+		apk --no-network --repositories-file /dev/null list --installed "$1" 2>/dev/null |
+			awk -v prefix="$1-" 'index($1,prefix)==1 && substr($1,length(prefix)+1,1) ~ /[0-9]/ {print substr($1,length(prefix)+1); exit}'
+	else
+		opkg status "$1" 2>/dev/null | awk '/^Version: / {print $2; exit}'
+	fi
+}
+compare_version() {
+	local order
+	if [ "$FORMAT" = ipk ]; then opkg compare-versions "$@"; return; fi
+	order="$(apk version -t "$1" "$3")" || fail 'Cannot compare APK versions.'
+	case "$order" in '>'|'='|'<') ;; *) fail 'Invalid APK version comparison.' ;; esac
+	[ "$order" = '>' ] || { [ "$order" = '=' ] && [ "$2" = '>=' ]; }
+}
+package_install() {
+	local mode="$1"
+	shift
+	if [ "$FORMAT" = ipk ]; then
+		if [ "$mode" = check ]; then opkg --noaction install "$@"; else opkg install "$@"; fi
+	else
+		# Accept only the pinned local files, never external repositories.
+		if [ "$mode" = check ]; then set -- --simulate "$@"; fi
+		apk --no-network --repositories-file /dev/null add --allow-untrusted "$@"
+	fi
+}
 valid_version() {
 	case "$1" in ''|*[!0-9.r-]*) return 1 ;; esac
 	printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$'
 }
 jget() { jsonfilter -i "$WORK/manifest.json" -e "$1" 2>/dev/null; }
-pkg() { jget "@.packages.$1.$2"; }
-disabled() {
+pkg() { jget "$PREFIX.packages.$1.$2"; }
+safe_defaults() {
 	[ "$(uci -q get taran.global)" = taran ] || return 1
 	uci set taran.global.enabled=0 && uci set taran.global.autostart=0 &&
 		uci set taran.global.failure_policy=direct && uci commit taran
@@ -70,9 +112,15 @@ restore_config() {
 	fi
 	uci -q revert "$name"
 }
-restore_profiles() {
+restore_disabled() {
 	if [ -f "$STATE/taran.uci" ]; then restore_config taran || return 1; fi
-	disabled
+	if [ "$UPGRADE" = 1 ]; then
+		# An incomplete package transaction must not launch a broken backend.
+		# Keep the user's boot and failure settings for the next attempt.
+		uci set taran.global.enabled=0 && uci commit taran
+	else
+		safe_defaults
+	fi
 }
 cleanup() {
 	local result=$?
@@ -81,7 +129,7 @@ cleanup() {
 	if [ "$MUTATING" = 1 ]; then
 		# Package rollback is not promised. Restore profiles in the disabled
 		# state and release Taran networking, without stopping another VPN.
-		restore_profiles || say "ERROR: Restore profiles manually from $STATE/taran.uci" >&2
+		restore_disabled || say "ERROR: Restore profiles manually from $STATE/taran.uci" >&2
 		if [ -x /usr/sbin/taran ]; then /usr/sbin/taran stop >> "$STATE/install.log" 2>&1 || :; fi
 		printf 'failed\n' > "$STATE/result"
 		say "Installation failed; backup and logs: $STATE" >&2
@@ -136,10 +184,18 @@ metadata() {
 	local id="$1"
 	NAME="$(pkg "$id" name)"; VERSION="$(pkg "$id" version)"; ARCH="$(pkg "$id" arch)"
 	TAG="$(pkg "$id" release)"; FILE="$(pkg "$id" file)"; HASH="$(pkg "$id" sha256)"; SIZE="$(pkg "$id" size)"
-	case "$id:$NAME" in core:taran-core|luci:luci-app-taran|awg_r6s:taran-awg|awg_mt6000:taran-awg|runtime:taran-sing-box) ;; *) fail 'Invalid package name in manifest.' ;; esac
+	case "$id:$NAME" in core:taran-core|luci:luci-app-taran|awg_r6s:taran-awg|awg_mt6000:taran-awg|runtime:taran-sing-box|runtime_r6s:taran-sing-box) ;; *) fail 'Invalid package name in manifest.' ;; esac
 	valid_version "$VERSION" || fail 'Invalid package version in manifest.'
-	case "$ARCH" in all|aarch64_generic|aarch64_cortex-a53) ;; *) fail 'Unsupported manifest architecture.' ;; esac
-	[ "$FILE" = "${NAME}_${VERSION}_${ARCH}.ipk" ] || fail 'Invalid package filename in manifest.'
+	if [ "$FORMAT" = apk ]; then
+		case "$id:$ARCH" in
+			core:noarch|luci:noarch|awg_r6s:aarch64_generic|awg_mt6000:aarch64_cortex-a53|runtime:"$APK_ARCH") ;;
+			*) fail 'Package architecture does not match this board.' ;;
+		esac
+		[ "$FILE" = "${NAME}-${VERSION}.apk" ] || fail 'Invalid APK filename in manifest.'
+	else
+		case "$ARCH" in all|aarch64_generic|aarch64_cortex-a53) ;; *) fail 'Unsupported manifest architecture.' ;; esac
+		[ "$FILE" = "${NAME}_${VERSION}_${ARCH}.ipk" ] || fail 'Invalid package filename in manifest.'
+	fi
 	case "$TAG" in ''|*[!a-zA-Z0-9.-]*) fail 'Invalid release tag in manifest.' ;; esac
 	printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?$' || fail 'Invalid release tag in manifest.'
 	[ "${#HASH}" -eq 64 ] || fail 'Invalid package hash in manifest.'
@@ -176,8 +232,10 @@ check_dependencies() {
 	set +f
 }
 fetch_asset() {
-	local id="$1" index=0 asset='' candidate size digest release
-	say "Downloading $FILE from $TAG..."
+	local index=0 asset='' candidate size digest release remote="$FILE"
+	# Both SDKs emit the same APK filenames, including for native binaries.
+	[ "$FORMAT" != apk ] || remote="$TARGET-$FILE"
+	say "Downloading $remote from $TAG..."
 	release="$WORK/release-$TAG.json"
 	if [ ! -s "$release" ]; then
 		fetch application/vnd.github+json "$API/releases/tags/$TAG" "$release" 1048576 || fail "Cannot read release $TAG (HTTP $HTTP)."
@@ -187,7 +245,7 @@ fetch_asset() {
 	while [ "$index" -lt 256 ]; do
 		candidate="$(jsonfilter -i "$release" -e "@.assets[$index].name" 2>/dev/null)"
 		[ -n "$candidate" ] || break
-		if [ "$candidate" = "$FILE" ]; then
+		if [ "$candidate" = "$remote" ]; then
 			[ -z "$asset" ] || fail 'Duplicate release asset.'
 			asset="$(jsonfilter -i "$release" -e "@.assets[$index].id")"
 			size="$(jsonfilter -i "$release" -e "@.assets[$index].size")"
@@ -215,6 +273,16 @@ download_package() {
 	fi
 	[ "$(wc -c < "$WORK/$FILE" | tr -d ' ')" = "$SIZE" ] || fail 'Downloaded size mismatch.'
 	[ "$(sha256sum "$WORK/$FILE" | awk '{print $1}')" = "$HASH" ] || fail 'Downloaded SHA256 mismatch. Nothing installed.'
+	if [ "$FORMAT" = apk ]; then
+		apk --allow-untrusted verify "$WORK/$FILE" >/dev/null 2>&1 || fail "APK integrity check failed for $NAME."
+		apk --allow-untrusted adbdump --format json "$WORK/$FILE" > "$WORK/apk.json" ||
+			fail "Cannot inspect APK metadata for $NAME."
+		[ "$(jsonfilter -i "$WORK/apk.json" -e '@.info.name')" = "$NAME" ] &&
+			[ "$(jsonfilter -i "$WORK/apk.json" -e '@.info.version')" = "$VERSION" ] &&
+			[ "$(jsonfilter -i "$WORK/apk.json" -e '@.info.arch')" = "$ARCH" ] ||
+			fail 'APK metadata does not match the selected package.'
+		return 0
+	fi
 	tar -xzOf "$WORK/$FILE" ./control.tar.gz > "$WORK/control.tar.gz" || fail 'Invalid IPK container.'
 	tar -xzOf "$WORK/control.tar.gz" ./control > "$WORK/control" || fail 'Invalid IPK control data.'
 	[ "$(control_field Package)" = "$NAME" ] && [ "$(control_field Version)" = "$VERSION" ] &&
@@ -228,6 +296,46 @@ pending_checks() {
 		pending="$(uci changes taran)" || fail 'Cannot inspect pending Taran edits.'
 		[ -z "$pending" ] || fail 'Commit or discard pending Taran edits before upgrading.'
 	fi
+}
+
+update_checks() {
+	local boot
+	# A leftover conffile alone is not permission to reconnect. The optional
+	# Passwall2 trial has its own disabled baseline and confirmation process.
+	UPGRADE=0; RESUME=0; POLICY=direct
+	installed taran-core || return 0
+	[ "$GUARDED" = 0 ] || return 0
+	[ -s /etc/config/taran ] && [ "$(uci -q get taran.global)" = taran ] &&
+		[ -x /usr/sbin/taran ] || fail 'Installed Taran or its configuration is incomplete. Nothing changed.'
+	UPGRADE=1
+	ORIGINAL_HASH="$(config_hash)" || fail 'Cannot read Taran configuration.'
+	RESUME="$(uci -q get taran.global.enabled)" || fail 'Cannot determine whether Taran is enabled.'
+	boot="$(uci -q get taran.global.autostart || echo 0)"
+	POLICY="$(uci -q get taran.global.failure_policy || echo direct)"
+	case "$RESUME:$boot:$POLICY" in [01]:[01]:direct|[01]:[01]:block) ;; *) fail 'Invalid Taran startup or failure settings.' ;; esac
+	[ "$RESUME" = 1 ] || return 0
+	if passwall_running; then fail 'Passwall2 is running. Resolve the VPN conflict before resuming Taran.'; fi
+}
+
+resume_taran() {
+	local attempt=0
+	# apply honours enabled without rewriting the restored UCI file. procd
+	# starts the worker asynchronously; a successful reload alone is not ready.
+	passwall_running && return 1
+	/usr/sbin/taran apply >> "$STATE/install.log" 2>&1 || return 1
+	while [ "$attempt" -lt 75 ]; do
+		/usr/sbin/taran status > "$STATE/status.json" 2>> "$STATE/install.log" || return 1
+		[ "$(jsonfilter -i "$STATE/status.json" -e '@.enabled_requested')" = true ] || return 1
+		if [ "$(jsonfilter -i "$STATE/status.json" -e '@.runtime_ready')" = true ]; then
+			[ "$(jsonfilter -i "$STATE/status.json" -e '@.failure_policy')" = "$POLICY" ] || return 1
+			[ "$POLICY" != block ] || [ "$(jsonfilter -i "$STATE/status.json" -e '@.lan_guard_installed')" = true ] || return 1
+			[ "$(config_hash)" = "$ORIGINAL_HASH" ] || return 1
+			return 0
+		fi
+		attempt=$((attempt + 1))
+		sleep 1
+	done
+	return 1
 }
 
 phase() { printf '%s\n' "$1" > "$STATE/phase.new" && mv "$STATE/phase.new" "$STATE/phase"; }
@@ -437,14 +545,14 @@ guard_checks() {
 		fail 'Guarded mode needs OpenWrt functions and a Linux boot clock.'
 	setsid timeout -k 2 5 /bin/sh -c 'exit 0' >/dev/null 2>&1 || fail 'Guarded mode needs setsid and timeout with -k.'
 	[ -f /etc/config/passwall2 ] && [ ! -L /etc/config/passwall2 ] && [ -x /etc/init.d/passwall2 ] ||
-		fail 'Guarded mode requires Passwall2. Use ordinary install for a disabled installation.'
+		fail 'Guarded mode requires Passwall2. Use ordinary install to preserve Taran state.'
 	edits="$(uci changes passwall2)" || fail 'Cannot inspect Passwall2 edits.'
 	[ -z "$edits" ] || fail 'Commit or discard pending Passwall2 edits first.'
 	[ "$(uci -q get 'passwall2.@global[0].enabled')" = 1 ] && passwall_running ||
 		fail 'Passwall2 must already be enabled and running with a global profile.'
-	[ "$(uci -q get taran.global)" = taran ] && [ "$(uci -q get taran.global.enabled)" = 0 ] &&
+	installed taran-core && [ "$(uci -q get taran.global)" = taran ] && [ "$(uci -q get taran.global.enabled)" = 0 ] &&
 		[ ! -e /var/run/taran/ready ] && [ ! -d /sys/class/net/taran0 ] ||
-		fail 'Guarded mode requires an existing disabled Taran configuration.'
+		fail 'Guarded mode requires an installed, disabled Taran with a saved configuration.'
 	used_profiles >/dev/null || fail 'Select a ready Taran profile for LAN or an enabled proxy rule first.'
 	for flag in flow_offloading flow_offloading_hw; do
 		[ "$(uci -q get "firewall.@defaults[0].$flag")" != 1 ] || fail 'Disable flow offloading before guarded handover.'
@@ -681,7 +789,7 @@ recover() (
 		return 0
 	fi
 	# A failed restore or broken CLI must not prevent releasing the LAN.
-	restore_profiles >> "$STATE/install.log" 2>&1 || ok=0
+	restore_disabled >> "$STATE/install.log" 2>&1 || ok=0
 	timeout -k 5 35 /usr/sbin/taran stop >> "$STATE/install.log" 2>&1 9>&- || :
 	network_cleanup >> "$STATE/install.log" 2>&1 9>&- || ok=0
 	# Passwall2 is only stopped, never disabled. Restore the snapshot if needed.
@@ -794,27 +902,49 @@ case "$MODE" in
 	check|install) ;;
 	*) trap - EXIT; guard_command "$@"; exit $? ;;
 esac
-if [ -z "$OFFLINE" ] || [ "$GUARDED" = 1 ]; then
-	command -v curl >/dev/null 2>&1 || fail 'curl required for GitHub or guarded probes.'
-fi
-for tool in opkg ubus uci jsonfilter sha256sum tar stat df awk sed grep mktemp; do
+for tool in ubus uci jsonfilter sha256sum tar stat df awk sed grep mktemp; do
 	command -v "$tool" >/dev/null 2>&1 || fail "Required command missing: $tool. Nothing installed."
 done
 board_json="$(ubus call system board)" || fail 'Cannot identify the router.'
 board="$(printf '%s' "$board_json" | jsonfilter -e '@.board_name')"
 firmware="$(printf '%s' "$board_json" | jsonfilter -e '@.release.version')"
 target="$(printf '%s' "$board_json" | jsonfilter -e '@.release.target')"
-case "$board" in friendlyelec,nanopi-r6s) TARGET=r6s ;; glinet,gl-mt6000) TARGET=mt6000 ;; *) fail 'Supported devices: NanoPi R6S and GL-MT6000.' ;; esac
+case "$board" in
+	friendlyarm,nanopi-r6s|friendlyelec,nanopi-r6s) TARGET=r6s; APK_ARCH=aarch64_generic ;;
+	glinet,gl-mt6000) TARGET=mt6000; APK_ARCH=aarch64_cortex-a53 ;;
+	*) fail 'Supported devices: NanoPi R6S and GL-MT6000.' ;;
+esac
 [ "$(uname -m)" = aarch64 ] || fail 'Expected aarch64 CPU/userspace.'
-printf '%s\n' "$firmware" | grep -Eq '^24\.10\.[0-9]+$' || fail 'Only OpenWrt/FriendlyWrt 24.10.x with opkg is supported. APK firmware is not supported.'
+series="${firmware%.*}"
+printf '%s\n' "$firmware" | grep -Eq '^(24\.10|25\.12)\.[0-9]+$' || fail 'Supported firmware: 24.10.x (opkg) and 25.12.x (apk).'
+if [ "$series" = 25.12 ]; then
+	FORMAT=apk
+	[ -z "$OFFLINE" ] || [ -n "$APK_SHA256" ] || fail 'Use the matching OpenWrt 25.12 APK ZIP and its installer with --offline DIR.'
+	command -v apk >/dev/null 2>&1 || fail 'OpenWrt 25.12 requires apk.'
+	# --print-arch reports apk-tools' compile-time default, which may
+	# be just aarch64. Also verify the actual target-specific libc package.
+	case "$(apk --print-arch)" in "$APK_ARCH"|aarch64) ;; *) fail 'Unexpected APK architecture.' ;; esac
+	installed_arch="$(apk --no-network --repositories-file /dev/null list --installed libc 2>/dev/null |
+		awk '$1 ~ /^libc-[0-9]/ {print $2; exit}')"
+	[ "$installed_arch" = "$APK_ARCH" ] || fail 'Installed libc does not match this APK target.'
+	[ "$board" != friendlyelec,nanopi-r6s ] || board=friendlyarm,nanopi-r6s
+else
+	[ -z "$APK_SHA256" ] || fail 'This APK bundle requires OpenWrt 25.12.x.'
+	command -v opkg >/dev/null 2>&1 || fail 'OpenWrt 24.10 requires opkg.'
+	[ "$board" != friendlyarm,nanopi-r6s ] || board=friendlyelec,nanopi-r6s
+fi
 case "$TARGET:$target" in r6s:rockchip/armv8|mt6000:mediatek/filogic) ;; *) fail 'Board and target platform do not match.' ;; esac
-[ -c /dev/net/tun ] && [ -d /sys/class/misc/tun ] || fail 'TUN is unavailable. No kernel modules will be installed automatically.'
 [ ! -e "$HOOK" ] && [ ! -L "$HOOK" ] || fail 'Finish the pending safe-update recovery first.'
 for guard in /var/lock/taran-update-* /var/lock/taran-install-mt6000; do
 	[ ! -d "$guard" ] || fail 'Another Taran installer/update lock exists; inspect that transaction first.'
 done
 if [ "$GUARDED" = 1 ]; then pending_checks; guard_checks; fi
-ARCHITECTURES="$(opkg print-architecture)" || fail 'Cannot read package architectures.'
+if [ "$FORMAT" = apk ]; then
+	ARCHITECTURES="$(printf 'arch noarch 1\narch %s 10\n' "$APK_ARCH")"
+else
+	ARCHITECTURES="$(opkg print-architecture)" || fail 'Cannot read package architectures.'
+	printf '%s\n' "$ARCHITECTURES" | awk -v arch="$APK_ARCH" '$2==arch {ok=1} END {exit !ok}' || fail 'Unsupported package architecture.'
+fi
 runtime=0
 if command -v sing-box >/dev/null 2>&1; then
 	sing-box version | grep -Eq '^sing-box version 1\.(13|14)\.[0-9]+$' || fail 'Existing sing-box must be 1.13.x or 1.14.x; it will not be replaced automatically.'
@@ -822,7 +952,7 @@ else
 	installed sing-box && fail 'sing-box package is installed but its executable is missing; repair it first.'
 	runtime=1
 fi
-for name in libc uci jshn rpcd firewall4 ip-full ca-bundle uclient-fetch luci-base; do
+for name in libc uci jshn rpcd firewall4 ca-bundle uclient-fetch luci-base; do
 	installed "$name" || fail "Missing dependency: $name. Install it from your firmware feeds first; then rerun."
 done
 require_free /tmp 8192
@@ -832,16 +962,57 @@ memory="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
 case "$memory" in ''|*[!0-9]*) fail 'Cannot check available RAM.' ;; esac
 [ "$memory" -ge 65536 ] || fail 'Need at least 64 MiB available RAM.'
 say "Device: $board | $target | OpenWrt $firmware | kernel $(uname -r)"
-say 'TUN available. Firmware and kernel packages will not be changed.'
 mkdir "$LOCK" 2>/dev/null || fail 'Another GitHub installation is active; inspect its lock before retrying.'
 LOCKED=1; printf '%s\n' "$$" > "$LOCK/pid"
 WORK="$(mktemp -d /tmp/taran-github.XXXXXX)" || fail 'Cannot create download directory.'
+has_tun() { [ -c /dev/net/tun ] && [ -d /sys/class/misc/tun ]; }
+if [ "$WITH_DEPS" = 1 ]; then
+	set --
+	command -v curl >/dev/null 2>&1 || set -- "$@" curl
+	installed ip-full || set -- "$@" ip-full
+	if ! has_tun; then
+		installed kmod-tun && fail 'TUN unavailable despite installed kmod-tun. Check the running kernel.'
+		case "$(version kernel)" in
+			"$(uname -r)"|"$(uname -r)"[-~]*) set -- "$@" kmod-tun ;;
+			*) fail 'Kernel package and running kernel differ. Cannot safely add kmod-tun.' ;;
+		esac
+	fi
+	if [ "$#" -gt 0 ]; then
+		pending_checks
+		update_checks
+		say "Checking firmware dependencies: $*"
+		if [ "$FORMAT" = apk ]; then
+			apk update && apk add --simulate "$@" > "$WORK/deps.log" 2>&1 || fail 'APK dependency check failed.'
+		else
+			opkg update && opkg --noaction install "$@" > "$WORK/deps.log" 2>&1 || fail 'IPK dependency check failed.'
+		fi
+		if grep -Ei 'upgrading|downgrading|purging|removing|replacing|installing kernel([ (]|$)' "$WORK/deps.log" >/dev/null; then
+			fail 'Dependency transaction would replace installed packages. Review firmware feeds manually.'
+		fi
+		pending_checks
+		if [ "$FORMAT" = apk ]; then apk add "$@"; else opkg install "$@"; fi || fail 'Failed to add firmware dependencies.'
+	fi
+fi
+has_tun || fail 'TUN is unavailable. Check firmware and kmod-tun.'
+installed ip-full || fail 'Missing dependency: ip-full.'
+if [ -z "$OFFLINE" ] || [ "$GUARDED" = 1 ]; then
+	command -v curl >/dev/null 2>&1 || fail 'curl required for GitHub or guarded probes.'
+fi
+say "TUN available. Package format: $FORMAT."
 if [ -n "$OFFLINE" ]; then
+	SCHEMA=1
 	OFFLINE="$(CDPATH='' cd -P -- "$OFFLINE" 2>/dev/null && pwd -P)" || fail 'Cannot open local package directory.'
-	copy_local install.json manifest.json 1670
+	if [ "$FORMAT" = apk ]; then
+		OFFLINE_SHA256="$APK_SHA256"
+		copy_local install.json manifest.json "$APK_SIZE"
+	else
+		copy_local install.json manifest.json 2301
+	fi
 	[ "$(sha256sum "$WORK/manifest.json" | awk '{print $1}')" = "$OFFLINE_SHA256" ] ||
 		fail 'Local manifest SHA256 mismatch.'
 else
+	SCHEMA=2
+	[ "$FORMAT" != apk ] || PREFIX="@.apk.$TARGET"
 	: > "$WORK/auth.conf"
 	[ -z "$TOKEN_FILE" ] || auth
 	manifest_url="$API/contents/tools/releases/install.json?ref=main"
@@ -850,31 +1021,36 @@ else
 		fetch application/vnd.github.raw+json "$manifest_url" "$WORK/manifest.json" 65536 || fail "GitHub access failed (HTTP $HTTP). Token needs Contents: read for GitSid2k/Taran."
 	fi
 fi
-[ "$(jget '@.schema')" = 1 ] && [ "$(jget '@.repository')" = GitSid2k/Taran ] || fail 'Unsupported installation manifest; download a current installer.'
+[ "$(jget '@.schema')" = "$SCHEMA" ] && [ "$(jget '@.repository')" = GitSid2k/Taran ] || fail 'Unsupported installation manifest; download a current installer.'
 CHANNEL_VERSION="$(jget '@.version')"
 valid_version "$CHANNEL_VERSION-r1" || fail 'Invalid channel version in manifest.'
-opkg compare-versions "$CHANNEL_VERSION-r1" '>=' '0.6.0-r1' || fail 'Channel predates Taran 0.6.0. Wait for publication or use the matching offline bundle.'
+compare_version "$CHANNEL_VERSION-r1" '>=' '0.6.1-r1' || fail 'Channel predates Taran 0.6.1. Wait for publication or use the matching offline bundle.'
 for id in core luci; do
 	case "$(pkg "$id" version)" in "$CHANNEL_VERSION"-r*) ;; *) fail 'Channel and package versions do not match.' ;; esac
 done
-[ "$(jget "@.targets.$TARGET.board")" = "$board" ] && [ "$(jget "@.targets.$TARGET.target")" = "$target" ] &&
-	[ "$(jget "@.targets.$TARGET.firmware_series")" = 24.10 ] || fail 'Manifest does not support this device/firmware.'
-AWG="$(jget "@.targets.$TARGET.awg")"
+[ "$(jget "$PREFIX.targets.$TARGET.board")" = "$board" ] && [ "$(jget "$PREFIX.targets.$TARGET.target")" = "$target" ] &&
+	[ "$(jget "$PREFIX.targets.$TARGET.firmware_series")" = "$series" ] || fail 'Manifest does not support this device/firmware.'
+AWG="$(jget "$PREFIX.targets.$TARGET.awg")"
 case "$TARGET:$AWG" in r6s:awg_r6s|mt6000:awg_mt6000) ;; *) fail 'Unsupported AWG package mapping.' ;; esac
 if [ -n "$OFFLINE" ]; then
 	[ -f "$OFFLINE/$(pkg "$AWG" file)" ] || fail 'Wrong or incomplete offline bundle for this board.'
 fi
 SELECTED="core $AWG luci"
-[ "$runtime" = 0 ] || SELECTED="$SELECTED runtime"
+if [ "$runtime" = 1 ]; then
+	if [ "$FORMAT:$TARGET" = ipk:r6s ]; then SELECTED="$SELECTED runtime_r6s"; else SELECTED="$SELECTED runtime"; fi
+fi
 CHANGED=''
 for id in $SELECTED; do
 	metadata "$id"
-	case "$id:$ARCH" in
-		core:all|luci:all|awg_r6s:aarch64_generic|awg_mt6000:aarch64_cortex-a53|runtime:aarch64_cortex-a53) ;;
+	if [ "$FORMAT" = ipk ]; then case "$id:$ARCH" in
+		core:all|luci:all|awg_r6s:aarch64_generic|awg_mt6000:aarch64_cortex-a53|runtime:aarch64_cortex-a53|runtime_r6s:aarch64_generic) ;;
 		*) fail 'Package architecture does not match the device mapping.' ;;
-	esac
+	esac; fi
 	current="$(version "$NAME")"
-	[ -z "$current" ] || ! opkg compare-versions "$current" '>' "$VERSION" || fail "Refusing to downgrade $NAME from $current to $VERSION."
+	if [ "$FORMAT" = apk ] && installed "$NAME"; then
+		valid_version "$current" || fail "Cannot read installed version for $NAME."
+	fi
+	[ -z "$current" ] || ! compare_version "$current" '>' "$VERSION" || fail "Refusing to downgrade $NAME from $current to $VERSION."
 	say "$NAME: ${current:-not installed} -> $VERSION ($ARCH)"
 	if [ "$FORCE" = 1 ] || ! installed "$NAME" || [ "$current" != "$VERSION" ]; then CHANGED="$CHANGED $id"; fi
 done
@@ -883,12 +1059,16 @@ if [ -z "$CHANGED" ] && [ "$GUARDED" = 0 ]; then
 	exit 0
 fi
 pending_checks
+update_checks
+if [ "$RESUME" = 1 ]; then
+	say 'UPDATE: Installing will restart Taran after package verification. LAN may use the ISP directly during replacement, even with block selected.'
+fi
 set --
 for id in $CHANGED; do download_package "$id"; set -- "$@" "$WORK/$FILE"; done
 rm -f "$WORK/auth.conf"
 if [ "$FORCE" = 1 ]; then set -- --force-reinstall "$@"; fi
 if [ -n "$CHANGED" ]; then
-	opkg --noaction install "$@" > "$WORK/preflight.log" 2>&1 || fail 'opkg preflight failed. Nothing installed; check firmware dependencies.'
+	package_install check "$@" > "$WORK/preflight.log" 2>&1 || fail "$FORMAT preflight failed. Nothing installed; check firmware dependencies."
 else
 	say 'Packages already current; guarded handover does not require reinstallation.'
 	: > "$WORK/preflight.log"
@@ -900,36 +1080,58 @@ fi
 if [ "$MODE" = check ]; then say 'CHECK PASSED: hardware, dependencies and any required downloads. Nothing installed.'; exit 0; fi
 # Repeat checks after downloads; no configuration was changed during fetching.
 pending_checks
+update_checks
 STATE="$(mktemp -d /root/taran-github.XXXXXX)" || fail 'Cannot create persistent backup directory.'
 cp "$0" "$STATE/installer.sh" && cp "$WORK/manifest.json" "$STATE/manifest.json" &&
 	cp "$WORK/preflight.log" "$STATE/preflight.log" || fail 'Cannot save installation records.'
 for name in taran passwall2; do
 	[ ! -f "/etc/config/$name" ] || cp -p "/etc/config/$name" "$STATE/$name.uci" || fail 'Cannot back up profiles.'
-	[ ! -f "$STATE/$name.uci" ] || chmod 600 "$STATE/$name.uci"
+	[ ! -f "$STATE/$name.uci" ] || chmod 600 "$STATE/$name.uci" || fail 'Cannot protect backup.'
 done
 for id in $SELECTED; do metadata "$id"; printf '%s %s\n' "$NAME" "$(version "$NAME")"; done > "$STATE/versions-before.txt"
+if [ "$UPGRADE" = 1 ]; then
+	pending_checks
+	saved="$(sha256sum "$STATE/taran.uci")" || fail 'Cannot verify saved Taran configuration.'
+	[ "${saved%% *}" = "$ORIGINAL_HASH" ] && [ "$(config_hash)" = "$ORIGINAL_HASH" ] ||
+		fail 'Taran configuration changed. Retry the update.'
+fi
 trap '' HUP PIPE
 MUTATING=1
 printf 'installing\n' > "$STATE/result"
 say "Installing with Taran disabled. Backup/logs: $STATE"
 if [ -f /etc/config/taran ]; then
-	disabled || fail 'Cannot disable Taran before installation.'
+	[ "$UPGRADE" = 1 ] || safe_defaults || fail 'Cannot disable Taran before installation.'
 	if [ -x /usr/sbin/taran ]; then /usr/sbin/taran stop >> "$STATE/install.log" 2>&1 || fail 'Cannot stop Taran safely.'; fi
 fi
 if [ -n "$CHANGED" ]; then
-	opkg install "$@" >> "$STATE/install.log" 2>&1 || fail 'Package installation failed.'
+	package_install install "$@" >> "$STATE/install.log" 2>&1 || fail 'Package installation failed.'
 fi
-restore_profiles || fail 'Cannot restore saved profiles in the disabled state.'
 for id in $SELECTED; do
 	metadata "$id"
 	installed "$NAME" && [ "$(version "$NAME")" = "$VERSION" ] || fail "Installed version check failed: $NAME"
 done
 sing-box version | grep -Eq '^sing-box version 1\.(13|14)\.[0-9]+$' || fail 'sing-box cannot run after installation.'
 /usr/libexec/taran-amneziawg-go version > "$STATE/awg-version.txt" 2>&1 || fail 'AWG executable cannot run.'
-/usr/sbin/taran status > "$STATE/status.json" 2>&1 || fail 'Taran diagnostics failed.'
-[ "$(jsonfilter -i "$STATE/status.json" -e '@.enabled_requested')" = false ] || fail 'Taran was not disabled.'
+if [ "$UPGRADE" = 1 ]; then
+	restore_config taran && [ "$(config_hash)" = "$ORIGINAL_HASH" ] || fail 'Cannot restore the original Taran configuration.'
+else
+	restore_disabled || fail 'Cannot restore saved profiles in the disabled state.'
+fi
+if [ "$RESUME" = 1 ]; then
+	# Once the original file is restored and packages verified, do not call
+	# stop on a failed restart: it clears enabled and any active LAN guard.
+	printf 'restart-failed\n' > "$STATE/result"
+	MUTATING=0
+	say "Resuming Taran with the saved settings. Backup/logs: $STATE"
+	resume_taran || fail 'Cannot confirm Taran startup or protection. Settings retained. Check taran status and LAN access. Traffic may be blocked or direct.'
+	printf 'installed-running\n' > "$STATE/result"
+else
+	/usr/sbin/taran status > "$STATE/status.json" 2>&1 || fail 'Taran diagnostics failed.'
+	[ "$(jsonfilter -i "$STATE/status.json" -e '@.enabled_requested')" = false ] &&
+		[ "$(jsonfilter -i "$STATE/status.json" -e '@.runtime_ready')" = false ] || fail 'Taran was not disabled.'
+	printf 'installed-disabled\n' > "$STATE/result"
+fi
 MUTATING=0
-printf 'installed-disabled\n' > "$STATE/result"
 /etc/init.d/rpcd reload >> "$STATE/install.log" 2>&1 || say 'Reload rpcd manually if LuCI reports an RPC error.'
 if [ "$GUARDED" = 1 ]; then
 	pending_checks
@@ -937,6 +1139,16 @@ if [ "$GUARDED" = 1 ]; then
 	start_guard
 	exit 0
 fi
-say "INSTALLED: Taran $(jget '@.version'). Profiles preserved; Taran and autostart are off, failure policy is direct."
+if [ "$UPGRADE" = 1 ]; then
+	if [ "$RESUME" = 1 ]; then
+		say "INSTALLED: Taran $CHANNEL_VERSION resumed. Verify Internet and DNS from LAN."
+	else
+		say "INSTALLED: Taran $CHANNEL_VERSION remains disabled."
+	fi
+	say 'Profiles, rules, autostart and failure policy preserved.'
+else
+	say "INSTALLED: Taran $CHANNEL_VERSION. Taran and autostart are off, failure policy is direct."
+	say 'Check profiles, turn off other VPNs, then enable Taran and Save & Apply.'
+fi
 say "Backup/logs: $STATE"
-say 'Sign out of LuCI, sign in and refresh. Check profiles, turn off other VPNs, then enable Taran and Save & Apply.'
+say 'Sign out of LuCI, sign in and refresh.'

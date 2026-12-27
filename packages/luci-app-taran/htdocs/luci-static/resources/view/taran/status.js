@@ -72,8 +72,8 @@ return view.extend({
 			E('table', { 'class': 'table' }, [
 				row(_('Версия Taran'), status.version), row(_('Профили'), status.node_count),
 				row(_('Конфигурация верна'), yesNo(validation.valid)),
-				row(_('Версия sing-box'), sing.running_version), row(_('Версия sing-box по opkg'), sing.package),
-				row(_('Работающее ядро'), kernel.running), row(_('Ядро по opkg'), kernel.package)
+				row(_('Версия sing-box'), sing.running_version), row(_('Пакет sing-box'), sing.package),
+				row(_('Работающее ядро'), kernel.running), row(_('Пакет ядра'), kernel.package)
 			]),
 			E('h3', {}, [_('Ошибки настроек')]),
 			(validation.errors || []).length ? E('ul', {}, validation.errors.map(function(error) {

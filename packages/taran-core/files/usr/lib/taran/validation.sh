@@ -298,7 +298,7 @@ taran_validate() {
 	[ "$TARAN_ERROR_COUNT" -eq 0 ] || valid=0
 	json_add_boolean valid "$valid"
 	json_add_array warnings
-	json_add_string "" "Installation disables Taran and autostart. Blocking on backend failure is optional; direct access is the default."
+	json_add_string "" "Fresh installs start disabled. Upgrades preserve autostart and the selected failure policy."
 	json_add_string "" "Router traffic and rule-set downloads use WAN. In rules mode DNS follows domain rules. IP-only criteria do not select DNS."
 	json_close_array
 	json_dump

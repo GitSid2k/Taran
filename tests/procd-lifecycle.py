@@ -18,6 +18,8 @@ def main():
     project, sdk = (Path(value).resolve() for value in sys.argv[1:3])
     host = sdk / "staging_dir/host"
     stock = sdk / "feeds/base/package"
+    if not (stock / "base-files/files/etc/rc.common").is_file():
+        stock = sdk / "feeds/base"  # SDK 25.12 uses --root=package
     runtime = project / "packages/taran-core/files/usr/lib/taran/runtime.sh"
     init = project / "packages/taran-core/files/etc/init.d/taran"
     with tempfile.TemporaryDirectory(prefix="taran-procd-") as temporary:
@@ -37,7 +39,7 @@ def main():
                 shutil.copyfile(library, root / "libs" / library.name)
         with (root / "lib/functions.sh").open("a") as stream:
             stream.write('''
-/usr/sbin/taran() { [ "$1" = teardown ] || return 99; }
+/usr/sbin/taran() { [ "$1" = teardown ] || [ "$1" = prepare ] || return 99; }
 ''')
         (root / "bin/jshn").write_text(
             "#!/bin/sh\nLD_LIBRARY_PATH=" + shlex.quote(str(root / "libs")) + " " +
@@ -85,13 +87,24 @@ print('{}')
             return result
 
         makefile = (project / "packages/taran-core/Makefile").read_text()
-        postinst = makefile.split('define Package/taran-core/postinst\n',1)[1].split('\nendef',1)[0].replace('$$','$')
+        def hook(name, upgrade, offline=False):
+            body = makefile.split(f'define Package/taran-core/{name}\n',1)[1].split('\nendef',1)[0].replace('$$','$')
+            # Stops and starts are issued separately by OpenWrt's package helpers.
+            stub = '/usr/sbin/taran() { [ "$1" = teardown ] || exit 99; }\n'
+            if offline or upgrade:
+                stub = '/usr/sbin/taran() { exit 99; }\nubus() { exit 99; }\n'
+            execute(['bash','-s'], live=not offline, input=f'PKG_UPGRADE={int(upgrade)}\n' + stub + body)
+
+        def service(action):
+            execute(['bash',str(root / 'etc/rc.common'),str(init),action])
+            return json.loads((root / 'state.json').read_text())
+
         for old in (False, True):
             config = {'taran.global':'taran', 'taran.global.enabled':'1' if old else '0',
                       'taran.global.failure_policy':'block', 'taran.global.autostart':'1',
                       'taran.saved_profile.password':'TEST_ONLY_PROFILE_PRESERVED'}
             (root / 'uci.json').write_text(json.dumps(config))
-            execute(['bash','-s'], live=True, input='/usr/sbin/taran() { [ "$1" = teardown ]; }\n' + postinst)
+            hook('postinst', upgrade=False)
             config = json.loads((root / 'uci.json').read_text())
             assert config['taran.global.enabled'] == '0' and config['taran.global.autostart'] == '0'
             assert config['taran.global.failure_policy'] == 'direct'
@@ -102,9 +115,34 @@ print('{}')
             (root / 'uci.json').write_text(json.dumps(config))
             execute(['bash',str(root / 'etc/rc.common'),str(init),'boot'])
             assert json.loads((root / 'uci.json').read_text())['taran.global.enabled'] == '0'
-            print('PASS package postinst, disabled start and boot; preserved profiles:', 'upgrade' if old else 'fresh install')
+            print('PASS fresh install stays off, preserved profiles:', 'orphan config' if old else 'defaults')
+
+        for enabled in ('0', '1'):
+            for boot in ('0', '1'):
+                for policy in ('direct', 'block'):
+                    config.update({'taran.global.enabled':enabled, 'taran.global.autostart':boot,
+                                   'taran.global.failure_policy':policy})
+                    (root / 'uci.json').write_text(json.dumps(config))
+                    service('start')
+                    hook('prerm', upgrade=True)
+                    assert service('stop') == {}
+                    hook('postinst', upgrade=True)
+                    instances = service('start')['taran']['instances']
+                    assert bool(instances) == (enabled == '1'), (enabled, boot, policy)
+                    assert json.loads((root / 'uci.json').read_text()) == config
+                    service('stop')
+                    # A later boot honours the independent autostart flag.
+                    service('boot')
+                    state = json.loads((root / 'state.json').read_text())
+                    running = bool(state.get('taran', {}).get('instances'))
+                    assert running == (enabled == boot == '1'), (enabled, boot, policy)
+                    after = json.loads((root / 'uci.json').read_text())
+                    assert after['taran.global.failure_policy'] == policy
+                    assert after['taran.global.autostart'] == boot
+        print('PASS 8 combinations of enabled, autostart and failure policy on upgrade and boot')
         before = (root / 'uci.json').read_bytes()
-        execute(['bash','-s'], input='/usr/sbin/taran() { exit 99; }\n' + postinst)
+        for name in ('prerm','postinst'):
+            hook(name, upgrade=False, offline=True)
         assert (root / 'uci.json').read_bytes() == before
         print('PASS offline image installation does not touch live config or network')
 

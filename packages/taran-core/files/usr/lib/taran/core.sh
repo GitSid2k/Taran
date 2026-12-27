@@ -5,7 +5,7 @@ taran_header() {
 	taran_backend_supported && available=1
 	json_init
 	json_add_int schema_version 1
-	json_add_string version "0.6.0"
+	json_add_string version "0.6.1"
 	json_add_string stage "lan-tun"
 	json_add_boolean runtime_available "$available"
 }
@@ -80,6 +80,11 @@ taran_status() {
 }
 
 taran_package_version() {
+	if command -v apk >/dev/null 2>&1; then
+		apk --no-network list --installed "$1" 2>/dev/null |
+			awk -v prefix="$1-" 'index($1,prefix)==1 && substr($1,length(prefix)+1,1) ~ /[0-9]/ {print substr($1,length(prefix)+1); exit}'
+		return
+	fi
 	command -v opkg >/dev/null 2>&1 || return 0
 	opkg status "$1" 2>/dev/null | awk '/^Version: / { print $2; exit }'
 }
@@ -100,6 +105,7 @@ taran_doctor() {
 	kernel="$(uname -r)"
 	kernel_package="$(taran_package_version kernel)"
 	sing_package="$(taran_package_version sing-box)"
+	[ -n "$sing_package" ] || sing_package="$(taran_package_version taran-sing-box)"
 	sing_path="$(command -v sing-box 2>/dev/null)"
 	sing_version=""
 	if [ -n "$sing_path" ]; then
@@ -150,9 +156,9 @@ taran_doctor() {
 	json_close_object
 	json_add_array warnings
 	[ "$kernel_mismatch" -eq 0 ] ||
-		json_add_string "" "Running kernel differs from opkg metadata. Do not force-install kernel modules."
+		json_add_string "" "Running kernel differs from package metadata. Do not force-install kernel modules."
 	[ "$sing_mismatch" -eq 0 ] ||
-		json_add_string "" "sing-box binary version differs from opkg metadata."
+		json_add_string "" "sing-box binary version differs from package metadata."
 	[ -n "$kernel_package" ] ||
 		json_add_string "" "Kernel package version is unavailable."
 	[ -n "$sing_version" ] ||
