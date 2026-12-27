@@ -1,5 +1,6 @@
 // Run with node site/build.mjs. Only the files listed here are published.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
@@ -10,12 +11,14 @@ const out = resolve(root, 'build/pages')
 const read = path => readFileSync(resolve(root, path), 'utf8').replaceAll('\r\n', '\n')
 const repo = 'https://github.com/GitSid2k/Taran'
 const home = 'https://gitsid2k.github.io/Taran/'
-const release = repo + '/releases/tag/v0.6.0'
-const installer = repo + '/releases/download/v0.6.0/taran-install.sh'
-const sha = '85a882a406972345e47b160a65d552dfb829d5cd0a8a1f34d7e5d2a401a43a36'
+const channel = JSON.parse(read('tools/releases/install.json'))
+const version = channel.version
+const release = repo + '/releases/tag/v' + version
+const installer = repo + '/releases/download/v' + version + '/taran-install.sh'
+const sha = createHash('sha256').update(read('tools/router/taran-install.sh')).digest('hex')
 const screens = ['rules', 'profiles', 'editor', 'settings']
 const ids = ['interface', 'install', 'setup', 'faq']
-const actions = ['check', 'install', 'update']
+const actions = ['install', 'check']
 const locales = { ru, en }
 const assets = [
   'site/style.css', 'site/site.js', 'site/icons.svg',
@@ -34,8 +37,9 @@ function commands(lang) {
     assert.ok(found[0].includes(installer) && found[0].includes(sha), 'Review the installer version and checksum')
     return found[0]
   }
-  const result = [find('sh /root/taran-install.sh check'), find('sh /root/taran-install.sh install </dev/null'), find('opkg status taran-core')]
-  assert.ok(result[2].includes('[ -s /etc/config/taran ]') && result[2].includes('sh "$f" install </dev/null'))
+  const result = [find('sh "$f" install --with-deps </dev/null'), find('sh "$f" check </dev/null')]
+  assert.ok(result.every(s => !s.includes('\n') && s.includes('sha256sum -c -')))
+  assert.equal(result[0].replace('install --with-deps', 'check'), result[1])
   return result
 }
 
@@ -108,7 +112,7 @@ function page(lang, t) {
     <section class="hero" aria-label="${t.intro}">
       <div class="wrap stage">
         <div class="lead">
-          <a class="version" href="${release}" title="${t.release}"><i></i>Taran v0.6.0${icon('arrow-up-right')}</a>
+          <a class="version" href="${release}" title="${t.release}"><i></i>Taran v${version}${icon('arrow-up-right')}</a>
           <h1>${t.headline}<br>${t.preposition} <em>OpenWrt</em></h1>
           <p>${t.summary}</p>
           <div class="cta">
@@ -161,8 +165,8 @@ function page(lang, t) {
             <h3>${t.requirements}</h3>
             <p>${t.system}</p>
             <dl>
-              <div><dt>NanoPi R6S</dt><dd>FriendlyWrt / OpenWrt 24.10.2</dd></div>
-              <div><dt>GL-MT6000</dt><dd>OpenWrt 24.10.4</dd></div>
+              <div><dt>NanoPi R6S</dt><dd>24.10.2 · 25.12.7</dd></div>
+              <div><dt>GL-MT6000</dt><dd>24.10.4 · 25.12.7</dd></div>
             </dl>
             <p>${t.ssh}</p><p>${t.needs}</p>
             <a class="more" href="${english ? guide + '#install-and-update-with-termius' : repo + '/blob/main/docs/INSTALL_GITHUB.md'}">${external(t.guide)}</a>
@@ -174,7 +178,7 @@ function page(lang, t) {
             ${t.commands.map(([name,description,after], i) => `<div class="panel" id="panel-${actions[i]}" aria-labelledby="cmd-${actions[i]}">
               <h3>${name}</h3>
               <p>${description}</p>
-              ${i ? `<aside>${icon('alert-triangle')}<div>${t.warning}</div></aside>` : ''}
+              ${i === 0 ? `<aside>${icon('alert-triangle')}<div>${t.warning}</div></aside>` : ''}
               <div class="terminal">
                 <div>${icon('terminal-2')} SSH <span> / </span> root
                   <button class="copy" data-done="${t.copied}" data-fail="${t.manual}">${icon('copy')}${icon('check')}<span aria-live="polite">${t.copy}</span></button>
@@ -201,14 +205,17 @@ function page(lang, t) {
     </section>
   </main>
   <footer><div class="wrap">
-    ${logo}<a href="${repo}">GitHub</a><a href="${release}">v0.6.0</a>
+    ${logo}<a href="${repo}">GitHub</a><a href="${release}">v${version}</a>
     <a class="up" href="#top">${t.top}${icon('arrow-up')}</a>
   </div></footer>
 </body>
 </html>\n`
 }
 
-assert.equal(JSON.parse(read('tools/releases/install.json')).version, '0.6.0', 'Review site instructions for the new release')
+assert.equal(version, '0.6.1', 'Review site instructions for the new release')
+assert.equal(channel.schema, 2)
+assert.deepEqual(channel, JSON.parse(read('tools/releases/' + version + '-universal.json')))
+assert.deepEqual(commands('ru'), commands('en'))
 mkdirSync(resolve(out, 'en'), { recursive: true })
 for (const src of assets) copyFileSync(resolve(root, src), resolve(out, src.split('/').at(-1)))
 for (const [lang, t] of Object.entries(locales)) {

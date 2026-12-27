@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GitSid2k/Taran/releases/tag/v0.6.0">v0.6.0</a>　·　<a href="#установка-и-обновление-через-termius">Установка</a>　·　<a href="#обновление-одной-командой">Обновление</a>　·　<a href="#первое-подключение">Настройка</a>　·　<a href="#документация">Документация</a>
+  <a href="https://github.com/GitSid2k/Taran/releases/tag/v0.6.1">v0.6.1</a>　·　<a href="#installation">Установить или обновить</a>　·　<a href="#первое-подключение">Настройка</a>　·　<a href="#документация">Документация</a>
 </p>
 
 **Taran** позволяет выбрать для каждого сайта или сети свой VPN-профиль, прямой доступ или блокировку. Можно отправить весь трафик выбранной LAN через один профиль или задать исключения. AmneziaWG работает в пользовательском пространстве через TUN без модуля ядра AWG.
@@ -31,122 +31,46 @@
 
 *Скриншоты сделаны на локальном стенде с пакетом luci-app-taran 0.6.0. Профили, адреса и состояние подключения демонстрационные. Нажмите на изображение, чтобы увеличить его.*
 
-## Совместимость
-
-| Роутер | Система для сборки | Платформа | Комплект |
-| --- | --- | --- | --- |
-| FriendlyElec NanoPi R6S | FriendlyWrt / OpenWrt 24.10.2 | `rockchip/armv8` | [ZIP для R6S](https://github.com/GitSid2k/Taran/releases/download/v0.6.0/taran-0.6.0-r6s-openwrt-24.10.2.zip) |
-| GL.iNet GL-MT6000 (Flint 2) | OpenWrt 24.10.4 | `mediatek/filogic` | [ZIP для GL-MT6000](https://github.com/GitSid2k/Taran/releases/download/v0.6.0/taran-0.6.0-gl-mt6000-openwrt-24.10.4.zip) |
-
-Установщик принимает эти две модели на OpenWrt/FriendlyWrt **24.10.x** с `opkg` и рабочим TUN. Проверяйте конкретную прошивку перед установкой. NanoPi R5S и OpenWrt 25.12 с APK в версии 0.6.0 не поддерживаются.
-
-- **sing-box** нужен версии 1.13.x или 1.14.x с gVisor, QUIC и uTLS. Совместимая сборка остаётся на месте. Если её нет, установщик из GitHub может добавить 1.14.1 при поддержке `aarch64_cortex-a53` в opkg.
-- **Для установки из ZIP** на R6S нужен уже установленный sing-box. В комплект GL-MT6000 он входит. Сверьте [SHA-256](https://github.com/GitSid2k/Taran/releases/download/v0.6.0/SHA256SUMS) и откройте [инструкцию по установке из архива](docs/RELEASE_060.md).
+<a id="installation"></a>
 
 ## Установка и обновление через Termius
 
-Подключитесь к роутеру по SSH из локальной сети как `root`. Команды одинаковы для обеих моделей. Аккаунт и токен GitHub не нужны.
-
-[Первая установка одной командой](#установка-с-нуля-одной-командой) · [Обновление одной командой](#обновление-одной-командой) · [Сначала проверить совместимость](#1-скачать-установщик-и-проверить-совместимость)
-
-Установщик определит модель и архитектуру, проверит зависимости, SHA-256 пакетов и совместимость через `opkg --noaction`.
-
-**Уже работает Passwall2?** Для пробного перехода с проверкой профилей и возвратом при ошибке используйте [отдельную инструкцию](docs/GUARDED_054.md). Обычная установка Passwall2 не переключает.
-
-### 1. Скачать установщик и проверить совместимость
-
-Этот шаг сохраняет проверенный скрипт в `/root/taran-install.sh`. Команда `check` проверяет устройство и нужные пакеты без установки Taran и переключения VPN. Нужны `curl` и `ca-bundle`. При их отсутствии выполните `opkg update && opkg install curl ca-bundle`.
-
-```sh
-(
-  cd /root || exit 1
-  [ ! -d taran-install.sh ] || exit 1
-  f=$(mktemp ./taran.XXXXXX) || exit 1
-  trap 'rm -f "$f"' EXIT
-  curl -q -fsSL --proto '=https' --max-time 120 -o "$f" \
-    https://github.com/GitSid2k/Taran/releases/download/v0.6.0/taran-install.sh &&
-  echo "85a882a406972345e47b160a65d552dfb829d5cd0a8a1f34d7e5d2a401a43a36  $f" | sha256sum -c - &&
-  mv -f "$f" taran-install.sh &&
-  sh /root/taran-install.sh check
-)
-```
-
-При **`CHECK PASSED`** переходите к шагу 2. При **`UP TO DATE`** версии уже совпадают и подключение не меняется. При ошибке или запросе токена нажмите **Ctrl+C** и [проверьте доступ и зависимости](docs/INSTALL_GITHUB.md#если-проверка-не-прошла).
-
-### 2. Установить Taran или обновить пакеты
+**Одна команда для обеих моделей.** Подключитесь к роутеру по SSH из домашней сети как `root`. Закончите правки в LuCI и сделайте приватную резервную копию. Токен GitHub не нужен.
 
 > [!WARNING]
-> При замене пакетов работающий туннель отключится. Возможен прямой выход через провайдера. Установщик **0.6.0** оставляет Taran и автозапуск выключенными и выбирает **Direct** при сбое. Перед обновлением завершите правки в LuCI и сохраните отдельную резервную копию.
-
-После успешной проверки выполните команду из того же сеанса SSH.
+> При обновлении туннель и блокировка LAN временно отключатся. Возможен прямой выход через провайдера даже при выбранном Block. Обычная установка не переключает Passwall2.
 
 ```sh
-sh /root/taran-install.sh install
+(set -e; f=$(mktemp /tmp/taran.XXXXXX); trap 'rm -f "$f"' EXIT; wget -q -O "$f" https://github.com/GitSid2k/Taran/releases/download/v0.6.1/taran-install.sh; echo "522cc94e1c1cd3f0495a142d567244354e347af5495c1b123b89edd6354938e8  $f" | sha256sum -c -; sh "$f" install --with-deps </dev/null)
 ```
 
-В дальнейшем повторить проверку можно командой `sh /root/taran-install.sh check`. Можно также воспользоваться одной из команд ниже.
+Установщик определит модель и ветку OpenWrt, проверит архитектуру, свободное место, SHA-256 и метаданные пакетов. При необходимости он добавит `curl`, `ip-full` и совместимый `kmod-tun` из репозиториев прошивки. Нужны LuCI, firewall4, `wget` с HTTPS, `ca-bundle` и доступ к GitHub.
 
-### Установка с нуля одной командой
+- **Первая установка** оставляет Taran и автозапуск выключенными. Политика при сбое — Direct. Перейдите к [первому подключению](#первое-подключение).
+- **Обновление** сохраняет профили, ключи, порядок и назначения правил, автозапуск и политику сбоя. Если Taran был включён, установщик возобновляет подключение. Закрытую копию из `Backup/logs` храните у себя.
+- После `INSTALLED` заново войдите в LuCI. Проверьте статус, DNS и интернет с устройства за роутером. `UP TO DATE` означает, что замена пакетов Taran не нужна.
 
 <details>
-<summary><strong>Показать команду для нового роутера</strong></summary>
+<summary><strong>Только проверить совместимость без установки</strong></summary>
 
-Используйте только при первой установке. Вставьте весь блок в Termius. Если нет `curl`, блок установит его и `ca-bundle`, затем скачает и проверит скрипт 0.6.0.
+Для проверки уже нужны `curl`, `ip-full` и работающий TUN. Скрипт может загрузить пакеты во временную папку. При ошибке остановитесь и откройте [инструкцию по диагностике](docs/INSTALL_GITHUB.md).
 
 ```sh
-(
-  set -e
-  cd /root
-  command -v curl >/dev/null || {
-    opkg update
-    opkg install curl ca-bundle
-  }
-  f=$(mktemp ./taran.XXXXXX)
-  trap 'rm -f "$f"' EXIT
-  curl -q -fsSL --proto '=https' --max-time 120 \
-    https://github.com/GitSid2k/Taran/releases/download/v0.6.0/taran-install.sh -o "$f"
-  echo "85a882a406972345e47b160a65d552dfb829d5cd0a8a1f34d7e5d2a401a43a36  $f" | sha256sum -c -
-  mv -f "$f" /root/taran-install.sh
-  sh /root/taran-install.sh install </dev/null
-)
+(set -e; f=$(mktemp /tmp/taran.XXXXXX); trap 'rm -f "$f"' EXIT; wget -q -O "$f" https://github.com/GitSid2k/Taran/releases/download/v0.6.1/taran-install.sh; echo "522cc94e1c1cd3f0495a142d567244354e347af5495c1b123b89edd6354938e8  $f" | sha256sum -c -; sh "$f" check </dev/null)
 ```
-
-После `INSTALLED` войдите в LuCI заново. Туннель и автозапуск пока выключены. Перейдите к [первому подключению](#первое-подключение).
 
 </details>
 
-### Обновление одной командой
+## Совместимость
 
-Сохраните резервную копию и завершите правки в LuCI. **При замене пакетов туннель отключится, блокировка снимется, возможен прямой выход через провайдера.** Версия 0.6.0 отключает автозапуск. Автоматического возврата к Passwall2 в этом режиме нет.
+| Модель | Платформа | 24.10.x · opkg · IPK | 25.12.x · apk · APK |
+| --- | --- | --- | --- |
+| FriendlyElec NanoPi R6S | `rockchip/armv8` | [ZIP 24.10.2](https://github.com/GitSid2k/Taran/releases/download/v0.6.1/taran-0.6.1-r6s-openwrt-24.10.2.zip) | [ZIP 25.12.7](https://github.com/GitSid2k/Taran/releases/download/v0.6.1/taran-0.6.1-r6s-openwrt-25.12.7.zip) |
+| GL.iNet GL-MT6000 (Flint 2) | `mediatek/filogic` | [ZIP 24.10.4](https://github.com/GitSid2k/Taran/releases/download/v0.6.1/taran-0.6.1-gl-mt6000-openwrt-24.10.4.zip) | [ZIP 25.12.7](https://github.com/GitSid2k/Taran/releases/download/v0.6.1/taran-0.6.1-gl-mt6000-openwrt-25.12.7.zip) |
 
-<details>
-<summary><strong>Показать команду обновления с сохранением профилей, ключей и правил</strong></summary>
+В таблице указаны версии SDK. Сборки проверены в изолированной среде. Испытания 0.6.1 на физических роутерах ещё не проводились. Подходят OpenWrt и совместимые сборки FriendlyWrt. NanoPi R5S не поддерживается. Установщик не обновляет прошивку и не переносит пакеты между ветками.
 
-Нужны `curl` и `ca-bundle`. Подходит и после установки через LuCI. Блок проверяет наличие Taran и его конфигурации, скачивает установщик и сверяет SHA-256. Версии пакетов задаёт [канал обновлений](tools/releases/install.json).
-
-```sh
-(
-  set -e
-  cd /root
-  opkg status taran-core | grep -q '^Status: install .* installed$' &&
-    [ -s /etc/config/taran ] && [ "$(uci -q get taran.global)" = taran ] || {
-      echo 'Не найден установленный Taran или его конфигурация. Обновление отменено.' >&2
-      exit 1
-    }
-  f=$(mktemp ./taran-update.XXXXXX)
-  trap 'rm -f "$f"' EXIT
-  curl -q -fsSL --proto '=https' --max-time 120 \
-    https://github.com/GitSid2k/Taran/releases/download/v0.6.0/taran-install.sh -o "$f"
-  echo "85a882a406972345e47b160a65d552dfb829d5cd0a8a1f34d7e5d2a401a43a36  $f" | sha256sum -c -
-  sh "$f" install </dev/null
-)
-```
-
-Перед заменой установщик создаёт закрытую копию `/etc/config/taran` и затем восстанавливает профили, ключи, правила, их порядок и назначения. Путь к копии указан в `Backup/logs`. Не публикуйте её содержимое. При ошибке сохраните копию и [проверьте причину](docs/INSTALL_GITHUB.md#если-проверка-не-прошла).
-
-</details>
-
-После **`INSTALLED`** войдите в LuCI заново, проверьте профили и порядок правил. При необходимости верните автозапуск и блокировку, включите Taran и нажмите **Сохранить и применить**. При **`UP TO DATE`** ничего делать не нужно.
+Совместимый sing-box 1.13.x или 1.14.x остаётся на месте. Нужна поддержка gVisor, QUIC и uTLS. Если sing-box отсутствует, установщик добавит комплектный 1.14.1. Для ручной установки выберите один ZIP, сверьте [SHA256SUMS](https://github.com/GitSid2k/Taran/releases/download/v0.6.1/SHA256SUMS) и следуйте инструкции из архива.
 
 ## Первое подключение
 
@@ -179,13 +103,13 @@ domain:chatgpt.com
 - Для DNS применяются домены и GeoSite. IP, CIDR и GeoIP влияют на соединения. Имена VPN-серверов разрешаются через отдельный DNS напрямую по WAN. Локальные имена dnsmasq (`*.lan`) при перехвате DNS не обслуживаются.
 - Нужные [наборы SagerNet](https://sing-box.sagernet.org/configuration/rule-set/) загружаются по HTTPS через WAN и кешируются в памяти до перезагрузки. Автообновления по расписанию нет. Собственный DoH, ECH и общие IP могут мешать распознаванию доменов.
 - При аварии процесса VPN по умолчанию возвращается прямой доступ. Блокировка LAN включается отдельно. Явное отключение или удаление Taran снимает его правила в обоих режимах. Постоянной проверки интернета через удалённый сервер нет.
-- В 0.6.0 отсутствуют подписки, ключи администрирования Amnezia, правила по клиентам LAN, автоматическое переключение серверов, gRPC и XHTTP.
+- В 0.6.1 отсутствуют подписки, ключи администрирования Amnezia, правила по клиентам LAN, автоматическое переключение серверов, gRPC и XHTTP.
 
 ## Документация
 
 | Задача | Руководства |
 | --- | --- |
-| Установка | [GitHub и Termius](docs/INSTALL_GITHUB.md) · [ZIP и зависимости](docs/RELEASE_060.md) · [Переход с Passwall2](docs/GUARDED_054.md) |
+| Установка | [GitHub и Termius](docs/INSTALL_GITHUB.md) · [ZIP и зависимости](docs/RELEASE_061.md) · [APK 25.12](docs/OPENWRT_2512.md) · [Переход с Passwall2](docs/GUARDED_054.md) |
 | Настройка | [Импорт ссылок](docs/IMPORT_LINKS.md) · [AmneziaWG](docs/AWG.md) · [Редактор правил](docs/RULES_060.md) |
 | Разработка | [Архитектура](docs/ARCHITECTURE.md) · [План](docs/DEVELOPMENT_PLAN.md) · [NanoPi R6S](docs/TARGET_NANOPI_R6S.md) |
 | Сборка и тесты | [Linux и WSL](docs/LINUX_ENVIRONMENT.md) · [Сборка](docs/BUILD.md) · [Отчёт](docs/BUILD_REPORT.md) · [Проверки](docs/VERIFICATION.md) |
